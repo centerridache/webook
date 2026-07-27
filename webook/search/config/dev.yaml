@@ -1,0 +1,24 @@
+db:
+  dsn: "root:root@tcp(localhost:13316)/webook"
+
+redis:
+  addr: "localhost:6379"
+
+kafka:
+  addrs:
+    - "127.0.0.1:9094"
+
+etcd:
+  endpoints:
+    - "localhost:12379"
+
+grpc:
+  server:
+    # 本地 gRPC；避免用 10010 等端口——在 Windows 上易落入 excluded port range，bind 会报「access permissions」
+    port: 50052
+    etcdAddr: "localhost:12379"
+    etcdTTL: 60
+
+es:
+  url: "http://localhost:9200"
+  sniff: false

@@ -1,0 +1,214 @@
+import dynamic from 'next/dynamic';
+import { Alert, App, Button, Card, Form, Input, Space, Spin, Tag, Typography } from 'antd';
+import AiReviewOverlay, { type AiReviewPhase } from '@/components/ai-review-overlay';
+import { useEffect, useState } from 'react';
+import axios from '@/axios/axios';
+import { useRouter } from 'next/router';
+import SiteShell from '@/components/site-shell';
+import { EditOutlined, SaveOutlined, SendOutlined } from '@ant-design/icons';
+
+const WangEditor = dynamic(() => import('../../components/editor'), { ssr: false });
+
+function Page() {
+    const router = useRouter();
+    const { message } = App.useApp();
+    const [form] = Form.useForm();
+    const [html, setHtml] = useState<string | undefined>();
+    const [pageLoading, setPageLoading] = useState(false);
+    const [submitting, setSubmitting] = useState(false);
+    const [reviewOverlayOpen, setReviewOverlayOpen] = useState(false);
+    const [reviewPhase, setReviewPhase] = useState<AiReviewPhase>('reviewing');
+    const [reviewMsg, setReviewMsg] = useState('');
+    const rawId = router.query.id;
+    const artID =
+        typeof rawId === 'string' ? rawId : Array.isArray(rawId) ? rawId[0] : undefined;
+
+    const onFinish = (values: { title: string }) => {
+        const payload: { title: string; content?: string; id?: number } = {
+            title: values.title,
+            content: html,
+        };
+        if (artID) {
+            payload.id = parseInt(artID, 10);
+        }
+        setSubmitting(true);
+        axios
+            .post('/articles/edit', payload)
+            .then((res) => {
+                if (res.status !== 200) {
+                    message.error(res.statusText || '保存失败');
+                    return;
+                }
+                if (res.data?.code === 0) {
+                    message.success('已保存');
+                    router.push('/articles/list');
+                    return;
+                }
+                message.error(res.data?.msg || '保存失败');
+            })
+            .catch(() => message.error('网络异常，保存失败'))
+            .finally(() => setSubmitting(false));
+    };
+
+    const publish = () => {
+        const title = form.getFieldValue('title');
+        if (!title?.trim()) {
+            message.warning('请先填写标题');
+            return;
+        }
+        const payload: { title: string; content?: string; id?: number } = {
+            title: title.trim(),
+            content: html,
+        };
+        if (artID) {
+            payload.id = parseInt(artID, 10);
+        }
+        setReviewPhase('reviewing');
+        setReviewOverlayOpen(true);
+        setReviewMsg('');
+        axios
+            .post('/articles/publish', payload)
+            .then((res) => {
+                if (res.status !== 200) {
+                    message.error(res.statusText || '发表失败');
+                    setReviewOverlayOpen(false);
+                    return;
+                }
+                if (res.data?.code === 0) {
+                    const articleId = res.data.data;
+                    setReviewPhase('success');
+                    window.setTimeout(() => {
+                        setReviewOverlayOpen(false);
+                        router.push(`/articles/view?id=${articleId}`);
+                    }, 1600);
+                    return;
+                }
+                if (res.data?.code === 4) {
+                    const msg = res.data?.msg || '审核未通过，请修改后重试';
+                    setReviewMsg(msg);
+                    setReviewOverlayOpen(false);
+                    message.warning('审核未通过，请根据提示修改内容');
+                    return;
+                }
+                message.error(res.data?.msg || '发表失败');
+                setReviewOverlayOpen(false);
+            })
+            .catch(() => {
+                message.error('网络异常，发表失败');
+                setReviewOverlayOpen(false);
+            });
+    };
+
+    useEffect(() => {
+        if (!artID) {
+            return;
+        }
+        setPageLoading(true);
+        axios
+            .get(`/articles/detail/${artID}`)
+            .then((res) => res.data)
+            .then((body) => {
+                const d = body.data;
+                form.setFieldsValue(d);
+                setHtml(d.content);
+            })
+            .catch(() => message.error('加载文章失败'))
+            .finally(() => setPageLoading(false));
+    }, [form, artID, message]);
+
+    return (
+        <SiteShell maxWidth={840} showWrite={false}>
+            <div className="webook-edit-page">
+                <section className="webook-edit-hero" aria-label="创作说明">
+                    <div className="webook-edit-hero-inner">
+                        <div className="webook-edit-hero-icon" aria-hidden>
+                            <EditOutlined />
+                        </div>
+                        <div className="webook-edit-hero-copy">
+                            <div className="webook-edit-hero-heading">
+                                <Typography.Title level={4} className="webook-edit-hero-title">
+                                    {artID ? '继续完善你的文章' : '开始一篇新文章'}
+                                </Typography.Title>
+                                <Tag color={artID ? 'processing' : 'success'} className="webook-edit-mode-tag">
+                                    {artID ? '编辑中' : '新建'}
+                                </Tag>
+                            </div>
+                            <Typography.Paragraph type="secondary" className="webook-edit-hero-desc">
+                                富文本排版、插图（会写入正文），可先保存草稿再发表；发表后可在创作中心管理可见范围。
+                            </Typography.Paragraph>
+                        </div>
+                        <Button className="webook-edit-back-btn" onClick={() => router.push('/articles/list')}>
+                            返回列表
+                        </Button>
+                    </div>
+                </section>
+
+                <Spin spinning={pageLoading}>
+                    <Card className="webook-page-card webook-edit-card" bordered={false}>
+                        <Form form={form} layout="vertical" className="webook-edit-form" onFinish={onFinish}>
+                            {reviewMsg ? (
+                                <Alert
+                                    type="warning"
+                                    showIcon
+                                    closable
+                                    onClose={() => setReviewMsg('')}
+                                    style={{ marginBottom: 16 }}
+                                    message="审核未通过"
+                                    description={reviewMsg}
+                                />
+                            ) : null}
+                            <Form.Item
+                                name="title"
+                                label={<span className="webook-edit-label">标题</span>}
+                                rules={[{ required: true, message: '请输入标题' }]}
+                            >
+                                <Input
+                                    size="large"
+                                    className="webook-edit-title-input"
+                                    placeholder="给文章起一个清晰的标题"
+                                    maxLength={200}
+                                    showCount
+                                />
+                            </Form.Item>
+                            <Form.Item
+                                label={<span className="webook-edit-label">正文</span>}
+                                required
+                                className="webook-edit-body-field"
+                            >
+                                <WangEditor html={html} setHtmlFn={setHtml} />
+                            </Form.Item>
+                            <div className="webook-edit-footer">
+                                <Space wrap size="middle">
+                                    <Button
+                                        type="default"
+                                        htmlType="submit"
+                                        icon={<SaveOutlined />}
+                                        loading={submitting}
+                                        size="large"
+                                        className="webook-edit-btn-save"
+                                    >
+                                        保存草稿
+                                    </Button>
+                                    <Button
+                                        type="primary"
+                                        icon={<SendOutlined />}
+                                        onClick={publish}
+                                        loading={reviewOverlayOpen}
+                                        disabled={reviewOverlayOpen || submitting}
+                                        size="large"
+                                        className="wb-btn wb-btn--write"
+                                    >
+                                        发表文章
+                                    </Button>
+                                </Space>
+                            </div>
+                        </Form>
+                    </Card>
+                </Spin>
+            </div>
+            <AiReviewOverlay open={reviewOverlayOpen} phase={reviewPhase} />
+        </SiteShell>
+    );
+}
+
+export default Page;

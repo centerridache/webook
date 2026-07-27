@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-label="WeBook">
+  <defs>
+    <linearGradient id="wb" x1="20" y1="16" x2="160" y2="164" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c45c3e"/>
+      <stop offset="1" stop-color="#6f2e21"/>
+    </linearGradient>
+  </defs>
+  <rect width="180" height="180" rx="40" fill="url(#wb)"/>
+  <path
+    fill="#fffef9"
+    d="M40 132 56 58l24 40 24-40 16 74h-14l-7-34-19 34-19-34-7 34H40z"
+  />
+</svg>

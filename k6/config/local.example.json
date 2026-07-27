@@ -1,0 +1,5 @@
+{
+  "baseUrl": "http://localhost:8080",
+  "testEmail": "你的测试邮箱@example.com",
+  "testPassword": "你的测试密码"
+}

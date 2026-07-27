@@ -1,0 +1,206 @@
+﻿package service
+
+import (
+	"context"
+	"errors"
+
+	"github.com/webook-project/webook/webook/internal/domain"
+	"github.com/webook-project/webook/webook/internal/repository"
+	"github.com/webook-project/webook/webook/pkg/logger"
+	"go.uber.org/zap"
+	"golang.org/x/crypto/bcrypt"
+)
+
+var (
+	ErrUserDuplicateEmail    = repository.ErrUserDuplicateEmail
+	ErrInvalidUserOrPassword = errors.New("账号/邮箱或密码错误")
+)
+
+type UserService interface {
+	SignUp(ctx context.Context,
+		u domain.User) error
+	Login(ctx context.Context, email string, password string) (domain.User, error)
+	// FindByEmail 按邮箱查询用户（不存在返回 repository.ErrUserNotFound）。
+	FindByEmail(ctx context.Context, email string) (domain.User, error)
+	Edit(ctx context.Context, u domain.User) error
+	FindOrCreate(ctx context.Context,
+		phone string) (domain.User, error)
+	FindOrCreateByWechat(ctx context.Context, wechatInfo domain.WeChatInfo) (domain.User, error)
+	Profile(ctx context.Context, id int64) (domain.User, error)
+	// CompleteRegistration 在验证码已通过且 Redis 已标记后调用：写入或更新密码并返回用户（含 Id）。
+	CompleteRegistration(ctx context.Context, account string, isEmail bool, password string) (domain.User, error)
+}
+
+type UserServiceStruct struct {
+	repo repository.UserRepository
+	l    logger.LoggerV1
+}
+
+func NewUserService(repo repository.UserRepository, l logger.LoggerV1) UserService {
+	return &UserServiceStruct{
+		repo: repo,
+		l:    l,
+	}
+}
+
+func NewUserServiceV1(repo repository.UserRepository, l *zap.Logger) UserService {
+	return &UserServiceStruct{
+		repo: repo,
+		// 预留修改的空间
+		//logger: zap.L(),
+	}
+}
+
+// SignUp 注册用户
+func (svc *UserServiceStruct) SignUp(ctx context.Context,
+	u domain.User) error {
+	// 加密密码
+	hash, err := bcrypt.GenerateFromPassword([]byte(u.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	u.Password = string(hash)
+	//err = svc.repo.Create(ctx, u)
+	//if err != nil {
+	//	return err
+	//}
+	// 存入redis缓存，redis不知道怎么存u，所以先将u转换为json字符串
+	// redis 不能传自定义的结构体，普通的数据类型可以
+
+	return svc.repo.Create(ctx, u)
+
+}
+
+// Login 登录用户
+func (svc *UserServiceStruct) Login(ctx context.Context, email string, password string) (domain.User, error) {
+	u, err := svc.repo.FindByEmail(ctx, email)
+	// 检查用户是否存在
+	if errors.Is(err, repository.ErrUserNotFound) {
+		return domain.User{}, ErrInvalidUserOrPassword
+	}
+	if err != nil {
+		return domain.User{}, err
+	}
+	// 校验密码
+	err = bcrypt.CompareHashAndPassword([]byte(u.Password), []byte(password))
+	if err != nil {
+		return domain.User{}, ErrInvalidUserOrPassword
+	}
+	return u, nil
+}
+
+func (svc *UserServiceStruct) FindByEmail(ctx context.Context, email string) (domain.User, error) {
+	return svc.repo.FindByEmail(ctx, email)
+}
+
+func (svc *UserServiceStruct) Edit(ctx context.Context, u domain.User) error {
+	return svc.repo.UpdateById(ctx, u)
+}
+
+func (svc *UserServiceStruct) FindOrCreate(ctx context.Context,
+	phone string) (domain.User, error) {
+	// 先根据手机号查询用户是否存在
+	u, err := svc.repo.FindByPhone(ctx, phone)
+	if err != repository.ErrUserNotFound {
+		return domain.User{}, err
+	}
+	// 需要将 phone 脱敏之后打出来
+	//zap.L().Info("根据手机号查询用户失败，用户不存在，创建新用户",
+	//	zap.String("phone", phone))
+	//
+	//svc.logger.Info("用户未注册", zap.String("phone", phone))
+	svc.l.Info("用户未注册", logger.String("phone", phone))
+
+	// 如果用户不存在，创建新用户
+	u = domain.User{
+		Phone: phone,
+	}
+	// 所谓的慢路径
+	// 你是不是可以说，在降级、限流、熔断的时候，就禁止注册
+	if ctx.Value("limited") == "true" {
+		return domain.User{}, errors.New("触发限流，禁用注册")
+	}
+	err = svc.repo.Create(ctx, u)
+	if err != nil {
+		return u, err
+	}
+	// 这个u没有Id，因为是根据手机号查询的，所以没有Id
+	// 这里需要从数据库中查询用户，才能获取到Id
+
+	// TODO 这里会遇到主从延迟的问题
+	return svc.repo.FindByPhone(ctx, phone)
+
+}
+
+func (svc *UserServiceStruct) Profile(ctx context.Context, id int64) (domain.User, error) {
+	// 从数据库中查询用户
+	u, err := svc.repo.FindById(ctx, id)
+	if err != nil {
+		return domain.User{}, err
+	}
+	return u, nil
+
+}
+
+func (svc *UserServiceStruct) CompleteRegistration(ctx context.Context, account string, isEmail bool, password string) (domain.User, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return domain.User{}, err
+	}
+	hashStr := string(hash)
+
+	if isEmail {
+		_, err = svc.repo.FindByEmail(ctx, account)
+		if err == nil {
+			return domain.User{}, ErrUserDuplicateEmail
+		}
+		if !errors.Is(err, repository.ErrUserNotFound) {
+			return domain.User{}, err
+		}
+		u := domain.User{Email: account, Password: hashStr}
+		if err := svc.repo.Create(ctx, u); err != nil {
+			return domain.User{}, err
+		}
+		return svc.repo.FindByEmail(ctx, account)
+	}
+
+	u, err := svc.repo.FindByPhone(ctx, account)
+	if errors.Is(err, repository.ErrUserNotFound) {
+		nu := domain.User{Phone: account, Password: hashStr}
+		if err := svc.repo.Create(ctx, nu); err != nil {
+			return domain.User{}, err
+		}
+		return svc.repo.FindByPhone(ctx, account)
+	}
+	if err != nil {
+		return domain.User{}, err
+	}
+	if err := svc.repo.UpdatePassword(ctx, u.Id, hashStr); err != nil {
+		return domain.User{}, err
+	}
+	u.Password = hashStr
+	return u, nil
+}
+
+func (svc *UserServiceStruct) FindOrCreateByWechat(ctx context.Context,
+	info domain.WeChatInfo) (domain.User, error) {
+	// 先根据手机号查询用户是否存在
+	u, err := svc.repo.FindByWechat(ctx, info.OpenID)
+	if err != repository.ErrUserNotFound {
+		return domain.User{}, err
+	}
+	// 如果用户不存在，创建新用户
+	u = domain.User{
+		WeChatInfo: info,
+	}
+	err = svc.repo.Create(ctx, u)
+	if err != nil {
+		return u, err
+	}
+	// 这个u没有Id，因为是根据手机号查询的，所以没有Id
+	// 这里需要从数据库中查询用户，才能获取到Id
+
+	// TODO 这里会遇到主从延迟的问题
+	return svc.repo.FindByWechat(ctx, info.OpenID)
+
+}

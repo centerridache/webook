@@ -1,0 +1,2 @@
+# Shell scripts must use LF so Linux/bash on servers do not see ^M (CRLF).
+*.sh text eol=lf

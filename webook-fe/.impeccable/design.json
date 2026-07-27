@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-05-21T00:00:00.000Z",
+  "title": "Design System: WeBook",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Studio Indigo",
+        "canonical": "oklch(51% 0.22 277)",
+        "tonalRamp": ["#1e1b4b", "#312e81", "#4338ca", "#4f46e5", "#6366f1", "#818cf8", "#a5b4fc", "#eef2ff"]
+      },
+      "accent-write": {
+        "role": "secondary",
+        "displayName": "Write Teal",
+        "canonical": "oklch(55% 0.14 166)",
+        "tonalRamp": ["#064e3b", "#047857", "#059669", "#10b981", "#34d399", "#6ee7b7", "#a7f3d0", "#ecfdf5"]
+      },
+      "neutral-bg": {
+        "role": "neutral",
+        "displayName": "Paper Cool",
+        "canonical": "oklch(96% 0.01 265)",
+        "tonalRamp": ["#0f172a", "#334155", "#64748b", "#94a3b8", "#cbd5e1", "#e2e8f0", "#f1f5f9", "#f8fafc"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Hero 与页面主标题" },
+      "body": { "displayName": "Body", "purpose": "摘要、描述、表单说明" }
+    },
+    "shadows": [
+      { "name": "rest", "value": "0 1px 3px rgba(15, 23, 42, 0.04)", "purpose": "Feed 卡片默认" },
+      { "name": "lift", "value": "0 12px 24px -6px rgba(15, 23, 42, 0.08)", "purpose": "卡片悬停" }
+    ],
+    "motion": [
+      { "name": "ease-standard", "value": "cubic-bezier(0.4, 0, 0.2, 1)", "purpose": "默认过渡" },
+      { "name": "card-hover", "value": "transform 0.25s cubic-bezier(0.4, 0, 0.2, 1)", "purpose": "卡片抬升" }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "992px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Write Button",
+      "kind": "button",
+      "refersTo": "button-primary-write",
+      "description": "全站创作主 CTA",
+      "html": "<button class=\"ds-btn-write\">写文章</button>",
+      "css": ".ds-btn-write { height: 44px; padding: 0 22px; font-weight: 700; font-size: 15px; letter-spacing: 0.02em; border: none; border-radius: 12px; color: #fff; background: linear-gradient(165deg, #0d9488 0%, #059669 45%, #047857 100%); box-shadow: 0 1px 0 rgba(255,255,255,0.22) inset, 0 6px 20px rgba(5,150,105,0.42); cursor: pointer; transition: background 0.2s, box-shadow 0.2s; } .ds-btn-write:hover { background: linear-gradient(165deg, #14b8a6 0%, #10b981 48%, #059669 100%); box-shadow: 0 1px 0 rgba(255,255,255,0.25) inset, 0 8px 24px rgba(16,185,129,0.48); } .ds-btn-write:focus-visible { outline: 3px solid rgba(79,70,229,0.25); outline-offset: 2px; }"
+    },
+    {
+      "name": "Feed Card",
+      "kind": "card",
+      "refersTo": "card-feed",
+      "description": "首页文章/速递卡片",
+      "html": "<article class=\"ds-feed-card\"><span class=\"ds-feed-card__tag\">推荐</span><h3 class=\"ds-feed-card__title\">文章标题</h3><p class=\"ds-feed-card__abstract\">摘要文字…</p><footer class=\"ds-feed-card__foot\">阅读全文 →</footer></article>",
+      "css": ".ds-feed-card { display: flex; flex-direction: column; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0; background: #fff; box-shadow: 0 1px 3px rgba(15,23,42,0.04); transition: transform 0.25s cubic-bezier(0.4,0,0.2,1), box-shadow 0.25s; cursor: pointer; } .ds-feed-card:hover { transform: translateY(-4px); box-shadow: 0 12px 24px -6px rgba(15,23,42,0.08); } .ds-feed-card__tag { display: inline-block; font-size: 12px; font-weight: 600; color: #059669; background: #ecfdf5; padding: 2px 10px; border-radius: 999px; margin-bottom: 12px; } .ds-feed-card__title { margin: 0 0 12px; font-size: 17px; font-weight: 700; line-height: 1.5; color: #0f172a; letter-spacing: -0.02em; } .ds-feed-card__abstract { margin: 0; flex: 1; font-size: 14px; line-height: 1.6; color: #475569; } .ds-feed-card__foot { margin-top: 16px; padding-top: 16px; border-top: 1px solid #f1f5f9; font-size: 13px; font-weight: 600; color: #4f46e5; }"
+    },
+    {
+      "name": "Nav Hub Button",
+      "kind": "button",
+      "refersTo": "button-primary-nav",
+      "description": "顶栏创作中心",
+      "html": "<button class=\"ds-btn-nav\">创作中心</button>",
+      "css": ".ds-btn-nav { height: 36px; min-width: 7.5rem; padding: 0 14px; font-weight: 600; border-radius: 10px; color: #fff; border: 1px solid rgba(30,27,75,0.45); background: linear-gradient(180deg, #6366f1 0%, #4f46e5 52%, #4338ca 100%); box-shadow: 0 1px 0 rgba(255,255,255,0.18) inset, 0 3px 12px rgba(79,70,229,0.38); cursor: pointer; transition: background 0.2s; } .ds-btn-nav:hover { background: linear-gradient(180deg, #818cf8 0%, #6366f1 50%, #4f46e5 100%); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Reading Desk",
+    "overview": "WeBook 像一张干净的书桌：纸面中性底、靛紫做书签与导航、翠绿只出现在动笔的瞬间。产品型 UI，拒绝 SaaS 模板感。",
+    "keyCharacteristics": [
+      "双 accent：靛紫导航、翠绿创作、琥珀速递",
+      "16–20px 圆角 + 轻阴影悬停抬升",
+      "系统中文友好字体栈"
+    ],
+    "rules": [
+      { "name": "The Two-Accent Rule", "body": "靛紫与翠绿不得在同一按钮混用。", "section": "colors" },
+      { "name": "The Flat Hero Rule", "body": "Hero 阴影弱于内容卡片。", "section": "elevation" }
+    ],
+    "dos": [
+      "Do 用 --wb-* 变量统一颜色",
+      "Do 保持创作按钮翠绿渐变一致"
+    ],
+    "donts": [
+      "Don't 使用 SaaS 紫蓝渐变 Hero 模板",
+      "Don't 卡片嵌套卡片",
+      "Don't 彩色背景上用浅灰 secondary 正文"
+    ]
+  }
+}

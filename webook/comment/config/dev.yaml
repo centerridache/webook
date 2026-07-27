@@ -1,0 +1,12 @@
+db:
+  dsn: "root:root@tcp(localhost:13316)/webook"
+
+etcd:
+  endpoints:
+    - "127.0.0.1:12379"
+
+grpc:
+  server:
+    port: 8098
+    etcdAddr: "127.0.0.1:12379"
+    etcdTTL: 60

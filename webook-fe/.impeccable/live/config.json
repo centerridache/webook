@@ -1,0 +1,6 @@
+{
+  "files": ["src/pages/_app.tsx"],
+  "insertBefore": "</App>",
+  "commentSyntax": "jsx",
+  "cspChecked": true
+}

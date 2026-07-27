@@ -1,0 +1,95 @@
+# 邮件推送（DirectMail）发信地址，与控制台「发信地址」一致；不配则邮箱验证码只打日志不发信
+aliyun:
+  dm:
+    account_name: "noreply@example.com"
+
+db:
+  dsn: "root:root@tcp(localhost:13316)/webook"
+
+redis:
+  addr: "localhost:6379"
+
+test: "hello,babc"
+
+# 浏览器跨域：须包含前端页面的 Origin（与地址栏完全一致：协议+主机+端口），否则 OPTIONS 预检会 403。
+# GIN 访问日志里的客户端 IP 不是 Origin；以 Network → Request Headers 里的 Origin 为准。
+# 前端在默认 80 端口时 Origin 常无「:80」，与 http://IP:80 字符串不同；可写 http://IP:*（代码会同时放行无端口 Origin）或直接写 http://IP。
+web:
+  cors_allow_origins:
+    - "http://localhost:3000"
+    - "http://127.0.0.1:3000"
+    - "http://localhost:3100"
+    - "http://127.0.0.1:3100"
+    # 云上：把下面换成你的公网 IP / 域名（前端在 80 端口时 Origin 常无 :80）
+    # - "http://你的公网IP"
+    # - "http://你的公网IP:*"
+    # - "https://你的域名"
+
+kafka:
+  addrs:
+    - "127.0.0.1:9094"
+
+etcd:
+  endpoints:
+    - "localhost:12379"
+
+
+grpc:
+  client:
+    intr:
+      name: "interactive"
+      secure: false
+    follow:
+      name: "follow"
+      secure: false
+    comment:
+      name: "comment"
+      secure: false
+    search:
+      name: "search"
+      secure: false
+
+# 发布前内容审核（默认 local，仅敏感词兜底）
+# provider 支持：local | deepseek | openai
+# DeepSeek 建议：provider=deepseek，api_key_env=DEEPSEEK_API_KEY；审核默认 deepseek-reasoner（较慢，勿把 timeout 设太短）
+content_review:
+  provider: "deepseek" # local | deepseek | openai
+  base_url: "https://api.deepseek.com/v1"
+  api_key: ""
+  api_key_env: "DEEPSEEK_API_KEY"
+  model: "deepseek-reasoner"
+  timeout_ms: 120000
+  strict_mode: true
+  block_words:
+    - "赌博"
+    - "毒品"
+    - "黄赌毒"
+    - "仇恨"
+    - "恐怖袭击"
+    - "诈骗教程"
+    - "洗钱"
+    - "钓鱼页面"
+    - "银行卡验证码"
+    - "骗取"
+    - "诈骗话术"
+
+jobs:
+  article_withdraw_cleanup:
+    retention_days: 7
+    batch_size: 200
+  # 从 Zeli 中文页抓取首页条目（需浏览器 UA）；url=原文，summary=卡片摘要，hn_id=HN 讨论 id
+  ai_news_digest:
+    enable: true
+    zeli_url: "https://zeli.app/zh"
+    cron: "0 8 * * * ?" # 含秒；测完可改回 "0 0 8 * * ?"
+    max_items: 15
+    hn_scan_limit: 80 # 最多解析页面上多少条 HN 讨论链接（防异常页过大）
+    summary_max_runes: 2000 # 每条摘要最大字符数（含可选引句）
+
+# 流量控制的 client 配置
+#grpc:
+#  client:
+#    intr:
+#      addr: "localhost:8090"
+#      secure: false
+#      threshold: 100

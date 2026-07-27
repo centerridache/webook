@@ -1,0 +1,127 @@
+# 单机持久化：命名卷在 docker compose down（不加 -v）时会保留，重启/重建容器数据仍在。
+# 首次挂上新卷时 MySQL 数据目录为空，会执行 ./script/mysql/ 下初始化脚本；勿随意 docker compose down -v。
+services:
+  mysql8:
+    image: 'mysql:8.0'
+    command: --default-authentication-plugin=mysql_native_password
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - webook_mysql_data:/var/lib/mysql
+      # 只挂载建库脚本；勿把整个 script/mysql/ 挂进来——migrate_*.sql 会在表不存在时 ALTER 失败，导致 MySQL 反复 Restarting
+      - ./script/mysql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    ports:
+      - "13316:3306"
+  redis:
+    image: 'bitnami/redis:latest'
+    environment:
+      - ALLOW_EMPTY_PASSWORD=yes
+    volumes:
+      - webook_redis_data:/bitnami/redis
+    ports:
+      - "6379:6379"
+  # 使用 Docker Hub 多架构镜像；原华为源为 linuxarm64 专用，在阿里云 x86 ECS 上会不匹配
+  etcd:
+    image: 'bitnami/etcd:latest'
+    environment:
+      - ALLOW_NONE_AUTHENTICATION=yes
+    volumes:
+      - webook_etcd_data:/bitnami/etcd
+    ports:
+      #      所以你要用 12379 端口来连接 etcd
+      - 12379:2379
+  mongo:
+    image: 'mongo:latest'
+    restart: always
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: example
+    volumes:
+      - webook_mongo_data:/data/db
+    ports:
+      - 27017:27017
+  kafka:
+    image: 'swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/bitnami/kafka:latest'
+    ports:
+      - '9092:9092'
+      - '9094:9094'
+    environment:
+      - KAFKA_CFG_NODE_ID=0
+      #      - 允许自动创建 topic，线上不要开启
+      - KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE=true
+      - KAFKA_CFG_PROCESS_ROLES=controller,broker
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://0.0.0.0:9092,CONTROLLER://:9093,EXTERNAL://0.0.0.0:9094
+      # 宿主机上的 Go 进程请用 127.0.0.1:9094；用 localhost 常解析到 ::1，易出现 connection reset
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092,EXTERNAL://127.0.0.1:9094
+      - KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=0@kafka:9093
+      - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
+    volumes:
+      - webook_kafka_data:/bitnami/kafka
+  prometheus:
+    # 勿用 latest：Prometheus 3.x 已移除 --web.enable-remote-write-receiver，会导致容器 Exited (1)
+    image: prom/prometheus:v2.47.2
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml
+    command:
+      - "--web.enable-remote-write-receiver"
+      - "--config.file=/etc/prometheus/prometheus.yml"
+  zipkin:
+    image: openzipkin/zipkin:latest
+    ports:
+      - "9411:9411"
+  grafana:
+    image: grafana/grafana-enterprise:latest
+    volumes:
+      - webook_grafana_data:/var/lib/grafana
+    ports:
+      - "13001:3000"
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.10.1
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - "xpack.security.enabled=false"
+      - "ES_JAVA_OPTS=-Xms84m -Xmx512m"
+    volumes:
+      - webook_es_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+
+volumes:
+  webook_mysql_data:
+  webook_redis_data:
+  webook_etcd_data:
+  webook_mongo_data:
+  webook_kafka_data:
+  webook_grafana_data:
+  webook_es_data:
+#  kibana:
+#    #    注意检查你的 ElasticSearch 版本，这边我将 ES 也改到了这个版本
+#    image: docker.elastic.co/kibana/kibana:7.13.0
+#    environment:
+#      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+#      - i18n.locale=zh-CN
+#    ports:
+#      - "5601:5601"
+#
+#  canal:
+#      image: canal/canal-server
+#      environment:
+#        - CANAL_IP=canal-server
+#        - CANAL_PORT=11111
+#        - CANAL_DESTINATIONS=example
+#      depends_on:
+#        - mysql8
+#        - kafka
+#      ports:
+#        #      - 暴露了 canal 的端口，但是其实一般比较少直接跟 canal 打交道
+#        - 11111:11111
+#      volumes:
+#        - ./script/canal/webook/instance.properties:/home/admin/canal-server/conf/webook/instance.properties
+#        - ./script/canal/canal.properties:/home/admin/canal-server/conf/canal.properties

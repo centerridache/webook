@@ -1,0 +1,9 @@
+scrape_configs:
+  - job_name: "webook"
+    scrape_interval: 5s
+    scrape_timeout: 3s
+    static_configs:
+      # webook 主进程在宿主机 :8081 暴露 /metrics（见 main.go initPrometheus）
+      # Linux：须在 docker-compose 的 prometheus 下配置 extra_hosts: host.docker.internal:host-gateway
+      # 若仍 DOWN，可改为宿主机在 docker 网桥上的 IP，例如 172.17.0.1:8081（以 ip route 为准）
+      - targets: ["host.docker.internal:8081"]
