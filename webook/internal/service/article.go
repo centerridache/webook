@@ -1,4 +1,4 @@
-﻿package service
+package service
 
 import (
 	"context"
@@ -46,27 +46,20 @@ type ReadInfo struct {
 func (a *articleService) GetPublishedById(ctx context.Context,
 	id, uid int64) (domain.Article, error) {
 	art, err := a.repo.GetPublishedById(ctx, id)
-	if err == nil {
-		go func() {
-			// 生产者也可以通过修改批量来提高性能
-			er := a.producer.ProduceReadEvent(ctx, article2.ReadEvent{
-				// 即便消费者要用 art 里面的数据
-				// 让它去查询，不要再 events 里面带
-				Uid: uid,
-				Aid: id,
-			})
-			if er != nil {
-				a.l.Error("记录阅读事件失败",
-					logger.Int64("art_id", id),
-					logger.Int64("uid", uid),
-					logger.Error(er))
+	if err == nil && a.producer != nil {
+		// The default constructor has no batch worker. Never send to a nil channel.
+		if a.ch != nil {
+			select {
+			case a.ch <- ReadInfo{aid: id, uid: uid}:
+				return art, nil
+			default: // A full batch queue falls back to a single event.
 			}
-		}()
+		}
 		go func() {
-			// 改批量的做法
-			a.ch <- ReadInfo{
-				aid: id,
-				uid: uid,
+			bg, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if er := a.producer.ProduceReadEvent(bg, article2.ReadEvent{Uid: uid, Aid: id}); er != nil {
+				a.l.Error("produce read event", logger.Int64("art_id", id), logger.Int64("uid", uid), logger.Error(er))
 			}
 		}()
 	}
@@ -126,7 +119,8 @@ func (a *articleService) notifyArticleSearchSync(ctx context.Context, id int64, 
 		Content: content,
 	}
 	go func() {
-		bg := context.Background()
+		bg, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		if er := a.producer.ProduceArticleSearchSyncEvent(bg, evt); er != nil {
 			a.l.Error("同步搜索索引失败",
 				logger.Int64("art_id", id),
@@ -192,7 +186,6 @@ func NewArticleService(repo article.ArticleRepository,
 		repo:     repo,
 		l:        l,
 		producer: producer,
-		//ch:       make(chan ReadInfo, 10),
 	}
 }
 
@@ -205,6 +198,7 @@ func NewArticleServiceV2(repo article.ArticleRepository,
 			uids := make([]int64, 0, 10)
 			aids := make([]int64, 0, 10)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		collect:
 			for i := 0; i < 10; i++ {
 				select {
 				case info, ok := <-ch:
@@ -215,10 +209,13 @@ func NewArticleServiceV2(repo article.ArticleRepository,
 					uids = append(uids, info.uid)
 					aids = append(aids, info.aid)
 				case <-ctx.Done():
-					break
+					break collect
 				}
 			}
 			cancel()
+			if len(aids) == 0 {
+				continue
+			}
 			ctx, cancel = context.WithTimeout(context.Background(), time.Second)
 			producer.ProduceReadEventV1(ctx, article2.ReadEventV1{
 				Uids: uids,

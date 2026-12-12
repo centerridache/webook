@@ -1,4 +1,4 @@
-﻿package web
+package web
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ecodeclub/ekit/slice"
+	"github.com/gin-gonic/gin"
 	followv1 "github.com/webook-project/webook/webook/api/proto/gen/follow/v1"
 	intrv1 "github.com/webook-project/webook/webook/api/proto/gen/intr/v1"
 	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
@@ -20,8 +22,6 @@ import (
 	"github.com/webook-project/webook/webook/pkg/ginx"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	"github.com/webook-project/webook/webook/pkg/timex"
-	"github.com/ecodeclub/ekit/slice"
-	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -134,6 +134,10 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 		limit = 20
 	}
 
+	offset := max(0, req.Offset)
+	// Use the same bounded candidate pool for every page.
+	const candidateLimit = 120
+	now := time.Now()
 	reqCtx := ctx.Request.Context()
 
 	// ---- 多路召回（并发） ----
@@ -168,9 +172,9 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 	// 召回2：最新发布（探索池）
 	eg.Go(func() error {
 		spanCtx, span := articleTracer.Start(egCtx, "recommend.recall.latest",
-			trace.WithAttributes(attribute.Int("limit", limit*4)))
+			trace.WithAttributes(attribute.Int("limit", candidateLimit)))
 		defer span.End()
-		arts, err := h.svc.ListPub(spanCtx, time.Now(), 0, limit*4)
+		arts, err := h.svc.ListPub(spanCtx, now, 0, candidateLimit)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -226,7 +230,7 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 		if art.Status != domain.ArticleStatusPublished {
 			continue
 		}
-		if _, ok := dedup[art.Id]; !ok {
+		if old, ok := dedup[art.Id]; !ok || !art.Utime.Before(old.Utime) {
 			dedup[art.Id] = art
 		}
 	}
@@ -268,13 +272,7 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 	}
 	scored := make([]scoredArticle, 0, len(articles))
 	for _, art := range articles {
-		ageHours := time.Since(art.Utime).Hours()
-		if ageHours < 0 {
-			ageHours = 0
-		}
-		// 时间衰减：72h 半衰期
-		freshness := math.Exp(-ageHours / 72)
-
+		freshness := feedFreshness(now.Sub(art.Utime))
 		var hotness float64
 		intr, hasIntr := intrResp.Intrs[art.Id]
 		if hasIntr {
@@ -297,11 +295,17 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 	}
 
 	sort.Slice(scored, func(i, j int) bool {
-		return scored[i].score > scored[j].score
+		a, b := scored[i], scored[j]
+		if a.score != b.score {
+			return a.score > b.score
+		}
+		if !a.art.Utime.Equal(b.art.Utime) {
+			return a.art.Utime.After(b.art.Utime)
+		}
+		return a.art.Id > b.art.Id
 	})
-	if len(scored) > limit {
-		scored = scored[:limit]
-	}
+	scored = scored[min(offset, len(scored)):]
+	scored = scored[:min(limit, len(scored))]
 	rankSpan.SetAttributes(attribute.Int("result", len(scored)))
 
 	// ---- 组装响应 ----
@@ -800,4 +804,8 @@ func isFollowRelationNotFound(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "record not found") ||
 		strings.Contains(msg, "follow relation not found")
+}
+
+func feedFreshness(age time.Duration) float64 {
+	return math.Exp2(-max(0, age.Hours()) / 72)
 }

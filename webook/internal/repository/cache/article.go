@@ -1,13 +1,14 @@
-﻿package cache
+package cache
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
-	"github.com/webook-project/webook/webook/internal/domain"
 	"github.com/redis/go-redis/v9"
+	"github.com/webook-project/webook/webook/internal/domain"
 )
 
 type ArticleCache interface {
@@ -45,6 +46,7 @@ func (r *RedisArticleCache) GetFirstPage(ctx context.Context, author int64) ([]d
 }
 
 func (r *RedisArticleCache) SetFirstPage(ctx context.Context, author int64, article []domain.Article) error {
+	article = slices.Clone(article)
 	for i := 0; i < len(article); i++ {
 		article[i].Content = article[i].Abstract()
 	}

@@ -18,7 +18,8 @@ export function buildRecommendOptions(profileKey) {
         },
       },
       thresholds: {
-        http_req_failed: ['rate<0.02'],
+        'checks{check:business_ok}': ['rate>0.98'],
+      http_req_failed: ['rate<0.02'],
         'http_req_duration{name:articles_recommend}': [`p(95)<${p95Ms}`],
       },
     },
@@ -49,10 +50,10 @@ export function makeRecommendDefault(profileKey) {
 
     check(res, {
       'status is 200': (r) => r.status === 200,
-      'business code 0': (r) => {
+      'business_ok': (r) => {
         try {
           const j = JSON.parse(r.body);
-          return j.code === 0 || j.code === undefined;
+          return j.code === 0 && Array.isArray(j.data);
         } catch (_) {
           return false;
         }

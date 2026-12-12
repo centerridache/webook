@@ -1,12 +1,12 @@
-﻿package cache
+package cache
 
 import (
 	"context"
 	"encoding/json"
 	"time"
 
-	"github.com/webook-project/webook/webook/internal/domain"
 	"github.com/redis/go-redis/v9"
+	"github.com/webook-project/webook/webook/internal/domain"
 )
 
 type RankingCache interface {
@@ -28,9 +28,6 @@ func NewRedisRankingCache(c redis.Cmdable) *RankingRedisCache {
 
 func (r *RankingRedisCache) Set(ctx context.Context,
 	arts []domain.Article) error {
-	for i := 0; i < len(arts); i++ {
-		arts[i].Content = ""
-	}
 	val, err := json.Marshal(&arts)
 	if err != nil {
 		return err

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/webook-project/webook/webook/internal/domain"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -13,14 +14,18 @@ type GORMArticleDAO struct {
 	db *gorm.DB
 }
 
+// PublishedSummaries keeps rich text and embedded images out of the feed.
+func PublishedSummaries(ctx context.Context, db *gorm.DB) *gorm.DB {
+	return db.WithContext(ctx).Model(&PublishedArticle{}).
+		Select("id, author_id, title, LEFT(content, 100) AS content, status, ctime, utime").
+		Where("status = ?", domain.ArticleStatusPublished.ToUint8())
+}
+
 func (dao *GORMArticleDAO) ListPub(ctx context.Context,
 	start time.Time, offset int, limit int) ([]Article, error) {
 	var res []Article
-	err := dao.db.WithContext(ctx).Where("utime<=?", start.UnixMilli()).
-		Order("utime DESC").
-		Offset(offset).
-		Limit(limit).
-		Find(&res).Error
+	err := PublishedSummaries(ctx, dao.db).Where("utime <= ?", start.UnixMilli()).
+		Order("utime DESC, id DESC").Offset(offset).Limit(limit).Find(&res).Error
 	return res, err
 }
 

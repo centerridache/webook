@@ -1,16 +1,16 @@
-﻿package article
+package article
 
 import (
 	"context"
 	"time"
 
+	"github.com/ecodeclub/ekit/slice"
 	"github.com/webook-project/webook/webook/internal/domain"
 	"github.com/webook-project/webook/webook/internal/repository"
 	"github.com/webook-project/webook/webook/internal/repository/cache"
 	cache2 "github.com/webook-project/webook/webook/internal/repository/cache"
 	"github.com/webook-project/webook/webook/internal/repository/dao/article"
 	"github.com/webook-project/webook/webook/pkg/logger"
-	"github.com/ecodeclub/ekit/slice"
 	"gorm.io/gorm"
 )
 
@@ -66,6 +66,9 @@ func (repo *CachedArticleRepository) GetPublishedById(ctx context.Context, id in
 	}
 	// 组装 user ，适合单体应用
 	usr, err := repo.userRepo.FindById(ctx, art.AuthorId)
+	if err != nil {
+		return domain.Article{}, err
+	}
 	res = domain.Article{
 		Id:      art.Id,
 		Title:   art.Title,
@@ -80,6 +83,8 @@ func (repo *CachedArticleRepository) GetPublishedById(ctx context.Context, id in
 	}
 	// 也可以同步
 	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 		cacheErr := repo.cache.SetPub(ctx, res)
 		if cacheErr != nil {
 			repo.l.Error("缓存已发表文章失败", logger.Error(cacheErr),
@@ -106,10 +111,8 @@ func (repo *CachedArticleRepository) List(ctx context.Context, uid int64, offset
 	// 只缓存这一页
 	if offset == 0 && limit <= 100 {
 		data, err := repo.cache.GetFirstPage(ctx, uid)
-		if err == nil {
-			go func() {
-				repo.preCache(ctx, data)
-			}()
+		if err == nil && len(data) >= limit && limit > 0 {
+			data = data[:limit]
 			return data, err
 		}
 	}
@@ -122,6 +125,11 @@ func (repo *CachedArticleRepository) List(ctx context.Context, uid int64, offset
 	})
 	// 回写缓存，可以异步也可以同步
 	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if offset != 0 || limit <= 0 || limit > 100 {
+			return
+		}
 		cacheErr := repo.cache.SetFirstPage(ctx, uid, data)
 		if cacheErr != nil {
 			repo.l.Error("回写缓存失败", logger.Error(cacheErr))
@@ -189,37 +197,13 @@ func (repo *CachedArticleRepository) Sync(ctx context.Context,
 	if err != nil {
 		return 0, err
 	}
-	// 异步更新缓存：必须先清读者端缓存，否则 GetPublishedById 仍可能命中旧的半截 JSON；
-	// 且必须用 Sync 返回的 id 写回 pubArt.Id，避免新建文章时 Id 仍为 0 导致写错 Redis key。
-	go func(savedId int64) {
-		pubArt := art
-		pubArt.Id = savedId
-		author := pubArt.Author.Id
-		cacheErr := repo.cache.DelFirstPage(ctx, author)
-		if cacheErr != nil {
-			repo.l.Error("删除第一页缓存失败",
-				logger.Int64("author", author), logger.Error(cacheErr))
-		}
-		cacheErr = repo.cache.DelPub(ctx, savedId)
-		if cacheErr != nil {
-			repo.l.Error("删除读者端文章缓存失败",
-				logger.Int64("aid", savedId), logger.Error(cacheErr))
-		}
-		user, userErr := repo.userRepo.FindById(ctx, author)
-		if userErr != nil {
-			repo.l.Error("提前设置缓存准备用户信息失败",
-				logger.Int64("uid", author), logger.Error(userErr))
-		}
-		pubArt.Author = domain.Author{
-			Id:   user.Id,
-			Name: user.Nickname,
-		}
-		cacheErr = repo.cache.SetPub(ctx, pubArt)
-		if cacheErr != nil {
-			repo.l.Error("提前设置缓存失败",
-				logger.Int64("author", author), logger.Error(cacheErr))
-		}
-	}(id)
+	// Invalidate before returning. An async prefill can overwrite a later withdrawal.
+	if e := repo.cache.DelFirstPage(ctx, art.Author.Id); e != nil {
+		repo.l.Error("invalidate first page", logger.Error(e))
+	}
+	if e := repo.cache.DelPub(ctx, id); e != nil {
+		repo.l.Error("invalidate published article", logger.Error(e))
+	}
 	return id, err
 }
 
