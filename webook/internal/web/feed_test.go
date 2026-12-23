@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	feedv1 "github.com/webook-project/webook/webook/api/proto/gen/feed/v1"
 	"github.com/webook-project/webook/webook/internal/domain"
-	"github.com/webook-project/webook/webook/internal/service"
 	svcmocks "github.com/webook-project/webook/webook/internal/service/mocks"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/pkg/logger"
@@ -56,7 +55,7 @@ func TestFeedHandler_List(t *testing.T) {
 		},
 	}
 
-	artSvc := service.NewMockArticleService(ctrl)
+	artSvc := svcmocks.NewMockArticleService(ctrl)
 	artSvc.EXPECT().GetById(gomock.Any(), int64(88)).Return(domain.Article{
 		Id:      88,
 		Title:   "Go 推拉结合 Feed 架构实践",
