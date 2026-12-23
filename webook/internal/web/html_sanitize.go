@@ -209,7 +209,7 @@ func sanitizeInlineStyle(style string) string {
 		}
 		prop := strings.ToLower(strings.TrimSpace(kv[0]))
 		val := strings.TrimSpace(kv[1])
-		if allowedCSSProps[prop] && val != "" && !strings.ContainsAny(val, "<>"'\") {
+		if allowedCSSProps[prop] && val != "" && !strings.ContainsAny(val, `<>"'\`) {
 			safe = append(safe, prop+": "+val)
 		}
 	}

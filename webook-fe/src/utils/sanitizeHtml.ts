@@ -63,7 +63,7 @@ export function sanitizeRichHtml(dirty?: string | null): string {
         // SSR 阶段兜底转义，客户端挂载后由 DOMParser 精细清洗
         return dirty
             .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-            .replace(/on\w+\s*=\s*(['"]).*?/gi, '')
+            .replace(/on\w+\s*=\s*(['"]).*?\1/gi, '')
             .replace(/javascript\s*:/gi, '');
     }
 
