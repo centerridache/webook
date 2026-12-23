@@ -1,4 +1,4 @@
-﻿package service
+package service
 
 import (
 	"context"
@@ -17,6 +17,11 @@ import (
 
 func Test_userService_login(t *testing.T) {
 	now := time.Now()
+	encryptedBytes, err := bcrypt.GenerateFromPassword([]byte("TestPass123!$"), bcrypt.DefaultCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encryptedPwd := string(encryptedBytes)
 	testCases := []struct {
 		name string
 		mock func(ctrl *gomock.Controller) repository.UserRepository
@@ -38,7 +43,7 @@ func Test_userService_login(t *testing.T) {
 					Return(domain.User{
 						Email:    "123@qq.com",
 						Phone:    "13800138000",
-						Password: "$2a$10$UWzAh864Yo5uFN0OeXs/ouUxGkiIlA6H/9tkXA3YZ05/UsW9D6jBK",
+						Password: encryptedPwd,
 						Ctime:    now,
 					}, nil)
 				return mockRepo
@@ -49,7 +54,7 @@ func Test_userService_login(t *testing.T) {
 			wantUser: domain.User{
 				Email:    "123@qq.com",
 				Phone:    "13800138000",
-				Password: "$2a$10$UWzAh864Yo5uFN0OeXs/ouUxGkiIlA6H/9tkXA3YZ05/UsW9D6jBK",
+				Password: encryptedPwd,
 				Ctime:    now,
 			},
 			wantErr: nil,
@@ -90,7 +95,7 @@ func Test_userService_login(t *testing.T) {
 					Return(domain.User{
 						Email:    "123@qq.com",
 						Phone:    "13800138000",
-						Password: "$2a$10$UWzAh864Yo5uFN0OeXs/ouUxGkiIlA6H/9tkXA3YZ05/UsW9D6jBK",
+						Password: encryptedPwd,
 						Ctime:    now,
 					}, nil)
 				return mockRepo

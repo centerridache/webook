@@ -196,10 +196,6 @@ var allowedCSSProps = map[string]bool{
 }
 
 func sanitizeInlineStyle(style string) string {
-	lower := strings.ToLower(style)
-	if strings.Contains(lower, "expression") || strings.Contains(lower, "javascript:") || strings.Contains(lower, "url(") {
-		return ""
-	}
 	parts := strings.Split(style, ";")
 	var safe []string
 	for _, p := range parts {
@@ -209,6 +205,10 @@ func sanitizeInlineStyle(style string) string {
 		}
 		prop := strings.ToLower(strings.TrimSpace(kv[0]))
 		val := strings.TrimSpace(kv[1])
+		valLower := strings.ToLower(val)
+		if strings.Contains(valLower, "expression") || strings.Contains(valLower, "javascript:") || strings.Contains(valLower, "url(") {
+			continue
+		}
 		if allowedCSSProps[prop] && val != "" && !strings.ContainsAny(val, `<>"'\`) {
 			safe = append(safe, prop+": "+val)
 		}

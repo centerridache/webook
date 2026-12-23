@@ -1,4 +1,4 @@
-﻿package service
+package service
 
 import (
 	"context"
@@ -101,7 +101,7 @@ func Test_articleService_Publish(t *testing.T) {
 					Title:   "我的标题",
 					Content: "我的内容",
 					Author:  domain.Author{Id: 123},
-				}).Return(int64(0), errors.New("mock db error"))
+				}).Times(3).Return(int64(0), errors.New("mock db error"))
 				return author, reader
 			},
 			art: domain.Article{

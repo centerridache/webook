@@ -15,7 +15,7 @@ import (
 )
 
 // 内联 base64 图片不参与文本审核（体积大且无视觉模型）；发布仍使用原文 content。
-var reInlineDataImage = regexp.MustCompile(`(?i)data:image/[^;]+;base64,[a-z0-9+/=\s\-_]+`)
+var reInlineDataImage = regexp.MustCompile(`(?i)data:image/[^;]+;base64,[a-z0-9+/=\-_]+`)
 
 // defaultDeepSeekModerationModel 为未配置 model 或误配为 GPT 名时的 DeepSeek 审核模型。
 const defaultDeepSeekModerationModel = "deepseek-reasoner"
