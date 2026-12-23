@@ -28,16 +28,17 @@ jobs:
 
       - name: Build Gateway & Microservices
         run: |
-          go build ./webook
-          go build ./webook/account
-          go build ./webook/comment
-          go build ./webook/feed
-          go build ./webook/follow
-          go build ./webook/interactive
-          go build ./webook/payment
-          go build ./webook/reward
-          go build ./webook/search
-          go build ./webook/tag
+          mkdir -p /tmp/webook-bins
+          go build -o /tmp/webook-bins/webook-gateway ./webook
+          go build -o /tmp/webook-bins/account ./webook/account
+          go build -o /tmp/webook-bins/comment ./webook/comment
+          go build -o /tmp/webook-bins/feed ./webook/feed
+          go build -o /tmp/webook-bins/follow ./webook/follow
+          go build -o /tmp/webook-bins/interactive ./webook/interactive
+          go build -o /tmp/webook-bins/payment ./webook/payment
+          go build -o /tmp/webook-bins/reward ./webook/reward
+          go build -o /tmp/webook-bins/search ./webook/search
+          go build -o /tmp/webook-bins/tag ./webook/tag
 
       - name: Run Core Unit Tests
         run: |
