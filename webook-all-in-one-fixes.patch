@@ -1,0 +1,2931 @@
+diff --git a/.gitattributes b/.gitattributes
+index c37ef9c..f1b837d 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -1,2 +1,9 @@
+-# Shell scripts must use LF so Linux/bash on servers do not see ^M (CRLF).
++* text=auto eol=lf
+ *.sh text eol=lf
++*.go text eol=lf
++*.yaml text eol=lf
++*.yml text eol=lf
++*.sql text eol=lf
++*.ts text eol=lf
++*.tsx text eol=lf
++*.ps1 text eol=crlf
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..078b7ab
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,66 @@
++name: CI
++
++on:
++  push:
++    branches: [main, master]
++  pull_request:
++    branches: [main, master]
++
++jobs:
++  backend:
++    name: Go Build & Unit Tests
++    runs-on: ubuntu-latest
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v4
++
++      - name: Set up Go
++        uses: actions/setup-go@v5
++        with:
++          go-version-file: go.mod
++          cache: true
++
++      - name: Go Vet (webook core & services)
++        run: go vet ./webook/...
++
++      - name: Build Gateway & Microservices
++        run: |
++          go build ./webook
++          go build ./webook/account
++          go build ./webook/comment
++          go build ./webook/feed
++          go build ./webook/follow
++          go build ./webook/interactive
++          go build ./webook/payment
++          go build ./webook/reward
++          go build ./webook/search
++          go build ./webook/tag
++
++      - name: Run Core Unit Tests
++        run: |
++          go test -v ./webook/internal/web/...
++          go test -v ./webook/internal/service/...
++          go test -v ./webook/internal/repository/...
++
++  frontend:
++    name: Next.js Typecheck & Build
++    runs-on: ubuntu-latest
++    defaults:
++      run:
++        working-directory: webook-fe
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v4
++
++      - name: Set up Node.js
++        uses: actions/setup-node@v4
++        with:
++          node-version: 20
++          cache: npm
++          cache-dependency-path: webook-fe/package-lock.json
++
++      - name: Install dependencies
++        run: npm install
++
++      - name: TypeScript check & production build
++        run: npm run build
+diff --git a/.gitignore b/.gitignore
+index 392c2c9..c19add4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -4,19 +4,30 @@
+ *.dll
+ *.so
+ *.dylib
++webook/webook
++
++# IDE & OS files
+ .idea/
++.vscode/
++.DS_Store
++Thumbs.db
+ 
+-# webook/start-all.sh runtime logs & pid files
++# Runtime logs, pid files & local secrets
+ webook/logs/
+-
+-# k6 本地账号配置（含密码）
++*.log
++*.pid
++.env
++.env.local
++.env.*.local
++webook-fe/.env.production
+ k6/config/local.json
+ 
+-# Test binary, built with `go test -c`
+-*.test
++# Frontend build output
++webook-fe/node_modules/
++webook-fe/.next/
++webook-fe/out/
+ 
+-# Output of the go coverage tool, specifically when used with LiteIDE
++# Go test & coverage outputs
++*.test
+ *.out
+-
+-# Dependency directories (remove the comment below to include it)
+-# vendor/
++coverage.txt
+diff --git a/LICENSE b/LICENSE
+new file mode 100644
+index 0000000..b03c225
+--- /dev/null
++++ b/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 WeBook Contributors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/README.md b/README.md
+index ca45eed..b125118 100644
+--- a/README.md
++++ b/README.md
+@@ -12,6 +12,7 @@
+ | `webook/config/dev.yaml` → `db` / `redis` / `kafka` | 若中间件不在本机默认端口，改 DSN 与地址 |
+ | `webook/config/dev.yaml` → `aliyun.dm.account_name` | 不用阿里云邮件可忽略；要用就改成你的发信地址 |
+ | `webook/config/dev.yaml` → `content_review` | 无 DeepSeek Key 时改为 `provider: local`；用 AI 审核则设置环境变量 `DEEPSEEK_API_KEY` |
++| 环境变量 `WEBOOK_JWT_AT_KEY` / `WEBOOK_JWT_RT_KEY` | **上云必配**：分别设置高强度随机字符串作为 Access / Refresh JWT 签名密钥 |
+ | `webook-fe/.env.production` | 从 `.env.production.example` 复制，把 `NEXT_PUBLIC_API_BASE` 改成你的后端地址（如 `http://公网IP:8080`） |
+ | GitHub 仓库设置 | 选好开源协议（MIT / Apache-2.0 等），需要时可把仓库设为「公开」 |
+ 
+@@ -198,4 +199,4 @@ cd k6
+ 
+ ## License
+ 
+-本仓库开源用途以作者在 Gitee 仓库页声明的 License 为准。未单独声明时，仅供学习与交流。
++本项目采用 [MIT License](./LICENSE) 开源许可协议。
+diff --git a/scripts/repo_cleanup.py b/scripts/repo_cleanup.py
+new file mode 100644
+index 0000000..f341ee1
+--- /dev/null
++++ b/scripts/repo_cleanup.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++"""
++WeBook 仓库编码规范与练习目录可选归档脚本：
++1. 默认去除全仓库源码文件的 UTF-8 BOM 头（跳过 node_modules / .git）。
++2. 传入 --move-examples 时，将根目录下的独立教学实验目录（channel/gin/gorm/sarama 等）归档移入 examples/，并自动修正内部 import 路径。
++"""
++import argparse
++import os
++import shutil
++
++DEMO_DIRS = [
++    "channel", "context", "cronjob", "es", "gin", "gorm", "grpc",
++    "mongo", "opentelemetry", "oss", "sarama", "time", "websocket", "wire",
++]
++SKIP_DIRS = {".git", "node_modules", ".next", "logs"}
++
++def strip_boms(root: str) -> int:
++    count = 0
++    for dirpath, dirnames, filenames in os.walk(root):
++        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
++        for fname in filenames:
++            fpath = os.path.join(dirpath, fname)
++            try:
++                with open(fpath, "rb") as f:
++                    data = f.read()
++                if data.startswith(b"\xef\xbb\xbf"):
++                    with open(fpath, "wb") as f:
++                        f.write(data[3:])
++                    count += 1
++            except OSError:
++                pass
++    return count
++
++def archive_demos(root: str) -> list[str]:
++    moved = []
++    examples_dir = os.path.join(root, "examples")
++    os.makedirs(examples_dir, exist_ok=True)
++    for d in DEMO_DIRS:
++        src = os.path.join(root, d)
++        dst = os.path.join(examples_dir, d)
++        if os.path.isdir(src) and not os.path.exists(dst):
++            shutil.move(src, dst)
++            moved.append(d)
++    # 同步修正 wire 练习目录内的自引用包路径
++    wire_dir = os.path.join(examples_dir, "wire")
++    if os.path.isdir(wire_dir):
++        for dirpath, _, filenames in os.walk(wire_dir):
++            for fname in filenames:
++                if fname.endswith(".go"):
++                    p = os.path.join(dirpath, fname)
++                    with open(p, "r", encoding="utf-8") as f:
++                        c = f.read()
++                    nc = c.replace("github.com/webook-project/webook/wire/", "github.com/webook-project/webook/examples/wire/")
++                    if nc != c:
++                        with open(p, "w", encoding="utf-8") as f:
++                            f.write(nc)
++    return moved
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description="Clean UTF-8 BOMs and optionally move demo folders to examples/")
++    parser.add_argument("--move-examples", action="store_true", help="Move root practice folders into examples/")
++    args = parser.parse_args()
++
++    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
++    bom_fixed = strip_boms(repo_root)
++    print(f"[OK] Stripped UTF-8 BOM from {bom_fixed} file(s).")
++    if args.move_examples:
++        moved_dirs = archive_demos(repo_root)
++        print(f"[OK] Moved {len(moved_dirs)} practice folder(s) into examples/: {', '.join(moved_dirs)}")
+diff --git a/webook-fe/package.json b/webook-fe/package.json
+index 63ded13..d07c2f1 100644
+--- a/webook-fe/package.json
++++ b/webook-fe/package.json
+@@ -11,24 +11,23 @@
+   "dependencies": {
+     "@ant-design/icons": "^6.1.1",
+     "@ant-design/pro-components": "^2.8.10",
+-    "@types/node": "20.4.2",
+-    "@types/react": "18.2.15",
+-    "@types/react-dom": "18.2.7",
+     "@wangeditor/editor": "^5.1.23",
+     "@wangeditor/editor-for-react": "^1.0.6",
+     "antd": "^5.7.0",
+-    "autoprefixer": "10.4.14",
+     "axios": "^1.4.0",
+     "dayjs": "^1.11.20",
++    "next": "13.4.10",
++    "react": "18.2.0",
++    "react-dom": "18.2.0"
++  },
++  "devDependencies": {
++    "@types/node": "20.4.2",
++    "@types/react": "18.2.15",
++    "@types/react-dom": "18.2.7",
++    "autoprefixer": "10.4.14",
+     "eslint": "8.44.0",
+     "eslint-config-next": "13.4.10",
+-    "moment": "^2.30.1",
+-    "next": "13.4.10",
+     "postcss": "8.4.26",
+-    "react": "18.2.0",
+-    "react-dom": "18.2.0",
+-    "react-router": "^6.14.1",
+-    "react-router-dom": "^6.14.1",
+     "tailwindcss": "3.3.3",
+     "typescript": "5.1.6"
+   }
+diff --git a/webook-fe/src/pages/articles/list.tsx b/webook-fe/src/pages/articles/list.tsx
+index b9e9144..0667fcc 100644
+--- a/webook-fe/src/pages/articles/list.tsx
++++ b/webook-fe/src/pages/articles/list.tsx
+@@ -1,9 +1,10 @@
+-﻿import { EditOutlined, EyeOutlined, PlusOutlined, FileTextOutlined } from '@ant-design/icons';
++import { EditOutlined, EyeOutlined, PlusOutlined, FileTextOutlined } from '@ant-design/icons';
+ import { ProList } from '@ant-design/pro-components';
+ import { Button, Tag, Empty, App, Popconfirm, Typography, Space } from 'antd';
+ import React, { useCallback, useEffect, useState } from 'react';
+ import Link from 'next/link';
+ import axios from '@/axios/axios';
++import { stripHtmlToText } from '@/utils/sanitizeHtml';
+ import { useRouter } from 'next/router';
+ import SiteShell from '@/components/site-shell';
+ import WebookLoader from '@/components/webook-loader';
+@@ -189,10 +190,9 @@ const ArticleList = () => {
+                                             {record.utime ? <>更新 {record.utime}</> : null}
+                                         </Typography.Paragraph>
+                                     ) : null}
+-                                    <div
+-                                        className="list-article-abstract webook-list-abstract-box"
+-                                        dangerouslySetInnerHTML={{ __html: record.abstract }}
+-                                    />
++                                    <div className="list-article-abstract webook-list-abstract-box">
++                                        {stripHtmlToText(record.abstract) || '暂无摘要'}
++                                    </div>
+                                 </div>
+                             ),
+                         },
+diff --git a/webook-fe/src/pages/articles/view.tsx b/webook-fe/src/pages/articles/view.tsx
+index b7c331b..4c5144c 100644
+--- a/webook-fe/src/pages/articles/view.tsx
++++ b/webook-fe/src/pages/articles/view.tsx
+@@ -1,5 +1,6 @@
+-﻿import React, { useState, useEffect, useCallback, useRef } from 'react';
++import React, { useState, useEffect, useCallback, useRef } from 'react';
+ import axios from "@/axios/axios";
++import { sanitizeRichHtml } from "@/utils/sanitizeHtml";
+ import { Avatar, Button, Card, Divider, Input, List, Space, Tag, Typography, App, Popconfirm } from "antd";
+ import { EyeOutlined, LikeOutlined, LikeFilled, StarOutlined, StarFilled, ArrowLeftOutlined, MessageOutlined, UserAddOutlined, UserDeleteOutlined, SendOutlined } from "@ant-design/icons";
+ import { useRouter } from "next/router";
+@@ -444,7 +445,7 @@ function Page() {
+                             <div
+                                 className="article-body"
+                                 style={{ fontSize: 16, lineHeight: 1.95, color: '#262626' }}
+-                                dangerouslySetInnerHTML={{ __html: data.content }}
++                                dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(data.content) }}
+                             />
+                         </Typography.Paragraph>
+                     </Typography>
+diff --git a/webook-fe/src/pages/search/index.tsx b/webook-fe/src/pages/search/index.tsx
+index f53c242..9f574c8 100644
+--- a/webook-fe/src/pages/search/index.tsx
++++ b/webook-fe/src/pages/search/index.tsx
+@@ -3,6 +3,7 @@ import { App, Button, Empty } from 'antd';
+ import { ArrowRightOutlined, ReadOutlined } from '@ant-design/icons';
+ import { useRouter } from 'next/router';
+ import axios from '@/axios/axios';
++import { stripHtmlToText } from '@/utils/sanitizeHtml';
+ import SiteShell from '@/components/site-shell';
+ import WebookLoader from '@/components/webook-loader';
+ 
+@@ -92,7 +93,7 @@ const SearchPage = () => {
+                             </div>
+                             <h3 className="wb-article-card__title">{item.title || `文章 #${item.id}`}</h3>
+                             {item.content ? (
+-                                <p className="wb-article-card__abstract">{item.content}</p>
++                                <p className="wb-article-card__abstract">{stripHtmlToText(item.content)}</p>
+                             ) : null}
+                             <span className="wb-featured-card__link" style={{ marginTop: 12 }}>
+                                 查看详情 <ArrowRightOutlined />
+diff --git a/webook-fe/src/pages/users/edit.tsx b/webook-fe/src/pages/users/edit.tsx
+index 02ce927..45f91be 100644
+--- a/webook-fe/src/pages/users/edit.tsx
++++ b/webook-fe/src/pages/users/edit.tsx
+@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
+ import { App, Button, Card, DatePicker, Form, Input, Space, Typography } from 'antd';
+ import { ArrowLeftOutlined, SaveOutlined } from '@ant-design/icons';
+ import axios from '@/axios/axios';
+-import moment from 'moment';
++import dayjs, { Dayjs } from 'dayjs';
+ import router from 'next/router';
+ import SiteShell from '@/components/site-shell';
+ import WebookLoader from '@/components/webook-loader';
+@@ -18,13 +18,13 @@ function EditForm() {
+     const [submitting, setSubmitting] = useState(false);
+     const [form] = Form.useForm();
+ 
+-    const onFinish = (values: { nickname?: string; birthday?: moment.Moment; aboutMe?: string }) => {
++    const onFinish = (values: { nickname?: string; birthday?: Dayjs | null; aboutMe?: string }) => {
+         const payload: { nickname?: string; birthday?: string; aboutMe?: string } = {
+             nickname: values.nickname,
+             aboutMe: values.aboutMe,
+         };
+         if (values.birthday) {
+-            payload.birthday = moment(values.birthday).format('YYYY-MM-DD');
++            payload.birthday = dayjs(values.birthday).format('YYYY-MM-DD');
+         }
+         setSubmitting(true);
+         axios
+@@ -70,7 +70,7 @@ function EditForm() {
+ 
+     useEffect(() => {
+         form.setFieldsValue({
+-            birthday: data.birthday ? moment(data.birthday, 'YYYY-MM-DD') : null,
++            birthday: data.birthday ? dayjs(data.birthday, 'YYYY-MM-DD') : null,
+             nickname: data.nickname,
+             aboutMe: data.aboutMe,
+         });
+diff --git a/webook-fe/src/utils/sanitizeHtml.ts b/webook-fe/src/utils/sanitizeHtml.ts
+new file mode 100644
+index 0000000..3e5a5ab
+--- /dev/null
++++ b/webook-fe/src/utils/sanitizeHtml.ts
+@@ -0,0 +1,131 @@
++// 客户端 HTML 二次白名单清洗（与后端 html_sanitize.go 形成纵深防御），无需额外第三方包即可在 Next.js 客户端安全运行。
++
++const ALLOWED_TAGS = new Set([
++    'p', 'br', 'hr',
++    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
++    'strong', 'b', 'em', 'i', 'u', 's', 'del', 'strike', 'sub', 'sup', 'mark',
++    'blockquote', 'pre', 'code',
++    'ul', 'ol', 'li',
++    'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
++    'a', 'img', 'span', 'div',
++]);
++
++const DROP_SUBTREE_TAGS = new Set([
++    'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form', 'meta', 'link', 'base', 'template',
++]);
++
++const ALLOWED_ATTRS: Record<string, Set<string>> = {
++    '*': new Set(['class', 'align', 'style']),
++    a: new Set(['href', 'title', 'target', 'rel']),
++    img: new Set(['src', 'alt', 'title', 'width', 'height']),
++    th: new Set(['colspan', 'rowspan', 'width']),
++    td: new Set(['colspan', 'rowspan', 'width']),
++};
++
++const SAFE_DATA_IMAGE_PREFIXES = [
++    'data:image/png;base64,',
++    'data:image/jpeg;base64,',
++    'data:image/jpg;base64,',
++    'data:image/gif;base64,',
++    'data:image/webp;base64,',
++];
++
++function isSafeHref(raw: string): boolean {
++    const val = raw.trim().replace(/\s+/g, '').toLowerCase();
++    return (
++        val.startsWith('http://') ||
++        val.startsWith('https://') ||
++        val.startsWith('mailto:') ||
++        val.startsWith('/') ||
++        val.startsWith('#')
++    );
++}
++
++function isSafeImgSrc(raw: string): boolean {
++    const val = raw.trim().toLowerCase();
++    if (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('/')) {
++        return true;
++    }
++    return SAFE_DATA_IMAGE_PREFIXES.some((p) => val.startsWith(p));
++}
++
++function cleanStyle(raw: string): string {
++    const lower = raw.toLowerCase();
++    if (lower.includes('expression') || lower.includes('javascript:') || lower.includes('url(')) {
++        return '';
++    }
++    return raw;
++}
++
++export function sanitizeRichHtml(dirty?: string | null): string {
++    if (!dirty) return '';
++    if (typeof window === 'undefined' || typeof DOMParser === 'undefined') {
++        // SSR 阶段兜底转义，客户端挂载后由 DOMParser 精细清洗
++        return dirty
++            .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
++            .replace(/on\w+\s*=\s*(['"]).*?/gi, '')
++            .replace(/javascript\s*:/gi, '');
++    }
++
++    const parser = new DOMParser();
++    const doc = parser.parseFromString(dirty, 'text/html');
++
++    const walk = (node: Node) => {
++        const children = Array.from(node.childNodes);
++        for (const child of children) {
++            if (child.nodeType === Node.ELEMENT_NODE) {
++                const el = child as Element;
++                const tag = el.tagName.toLowerCase();
++                if (DROP_SUBTREE_TAGS.has(tag)) {
++                    el.remove();
++                    continue;
++                }
++                if (!ALLOWED_TAGS.has(tag)) {
++                    walk(el);
++                    const parent = el.parentNode;
++                    if (parent) {
++                        while (el.firstChild) {
++                            parent.insertBefore(el.firstChild, el);
++                        }
++                        parent.removeChild(el);
++                    }
++                    continue;
++                }
++
++                const globalAllowed = ALLOWED_ATTRS['*'];
++                const tagAllowed = ALLOWED_ATTRS[tag];
++                for (const attr of Array.from(el.attributes)) {
++                    const name = attr.name.toLowerCase();
++                    const val = attr.value;
++                    if (name.startsWith('on') || (!globalAllowed.has(name) && !tagAllowed?.has(name))) {
++                        el.removeAttribute(attr.name);
++                        continue;
++                    }
++                    if (name === 'style') {
++                        const cs = cleanStyle(val);
++                        if (!cs) el.removeAttribute('style');
++                        else el.setAttribute('style', cs);
++                    } else if (tag === 'a' && name === 'href' && !isSafeHref(val)) {
++                        el.removeAttribute('href');
++                    } else if (tag === 'img' && name === 'src' && !isSafeImgSrc(val)) {
++                        el.removeAttribute('src');
++                    }
++                }
++                if (tag === 'a' && el.getAttribute('target') === '_blank') {
++                    el.setAttribute('rel', 'noopener noreferrer');
++                }
++                walk(el);
++            } else if (child.nodeType === Node.COMMENT_NODE) {
++                child.parentNode?.removeChild(child);
++            }
++        }
++    };
++
++    walk(doc.body);
++    return doc.body.innerHTML;
++}
++
++export function stripHtmlToText(html?: string | null): string {
++    if (!html) return '';
++    return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
++}
+diff --git a/webook/Dockerfile b/webook/Dockerfile
+index 8bb2fba..abd06b9 100644
+--- a/webook/Dockerfile
++++ b/webook/Dockerfile
+@@ -1,9 +1,29 @@
+-# 基础镜像
+-FROM ubuntu:latest
++# Stage 1: 编译 Go 二进制
++FROM golang:1.25-alpine AS builder
++WORKDIR /src
+ 
+-# 把编译后的可执行文件复制到镜像中，放到工作目录
+-COPY webook /app/webook
+-# 工作目录
++RUN apk add --no-cache git ca-certificates tzdata
++
++COPY go.mod go.sum ./
++RUN go mod download
++
++COPY webook ./webook
++ARG TARGETOS=linux
++ARG TARGETARCH=amd64
++RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
++    go build -trimpath -ldflags="-s -w" -tags=k8s -o /out/webook ./webook
++
++# Stage 2: 极简安全运行镜像（含 HTTPS 根证书与上海时区）
++FROM alpine:3.20
++RUN apk add --no-cache ca-certificates tzdata && \
++    addgroup -S webook && adduser -S webook -G webook
++
++ENV TZ=Asia/Shanghai
+ WORKDIR /app
+-# CMD 也可以，启动命令，也可以使用 ENTRYPOINT，ENTRYPOINT 是最佳实践
+-ENTRYPOINT ["/app/webook"]
++
++COPY --from=builder /out/webook /app/webook
++COPY webook/config /app/config
++
++USER webook
++EXPOSE 8080 8081
++ENTRYPOINT ["/app/webook", "--config=/app/config/dev.yaml"]
+diff --git a/webook/Makefile b/webook/Makefile
+index 349b64f..c870006 100644
+--- a/webook/Makefile
++++ b/webook/Makefile
+@@ -1,6 +1,10 @@
+-.PHONY: docker
++GOOS ?= linux
++GOARCH ?= amd64
++IMAGE ?= webook/webook:v0.0.1
++
++.PHONY: build docker
++build:
++	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -ldflags="-s -w" -tags=k8s -o webook .
++
+ docker:
+-	@rm webook || true
+-	@$env:GOOS="linux"; $env:GOARCH="arm"; go build -tag=k8s -o webook .
+-	@docker rmi -f webook/webook:v0.0.1
+-	@docker build -t webook/webook:v0.0.1 .
++	docker build -f Dockerfile -t $(IMAGE) ..
+diff --git a/webook/cloc-2026-02-16.txt b/webook/cloc-2026-02-16.txt
+deleted file mode 100644
+index 33e0782..0000000
+--- a/webook/cloc-2026-02-16.txt
++++ /dev/null
+@@ -1,29 +0,0 @@
+-github.com/AlDanial/cloc v 2.08  T=0.22 s (463.4 files/s, 65056.1 lines/s)
+-2-16
+--------------------------------------------------------------------------------
+-Language                     files          blank        comment           code
+--------------------------------------------------------------------------------
+-Go                              86           1747           1832          10427
+-YAML                            10              4             28            180
+-Lua                              3              5             35             46
+-make                             1              0              0              6
+-Dockerfile                       1              1              4              4
+-SQL                              1              0              0              1
+--------------------------------------------------------------------------------
+-SUM:                           102           1757           1899          10664
+--------------------------------------------------------------------------------
+-
+-3-9
+--------------------------------------------------------------------------------
+-Language                     files          blank        comment           code
+--------------------------------------------------------------------------------
+-Go                             128           2179           2487          14598
+-YAML                            10              5             35            199
+-Lua                              6              7             52             86
+-Text                             1              1              0             26
+-make                             1              0              0              6
+-Dockerfile                       1              1              4              4
+-SQL                              1              0              0              1
+--------------------------------------------------------------------------------
+-SUM:                           148           2193           2578          14920
+--------------------------------------------------------------------------------
+\ No newline at end of file
+diff --git a/webook/config/dev.yaml b/webook/config/dev.yaml
+index 4ef4356..e40e87c 100644
+--- a/webook/config/dev.yaml
++++ b/webook/config/dev.yaml
+@@ -9,12 +9,26 @@ db:
+ redis:
+   addr: "localhost:6379"
+ 
+-test: "hello,babc"
++app:
++  env: "dev" # dev | prod
++
++jwt:
++  # 生产环境请通过环境变量 WEBOOK_JWT_AT_KEY 与 WEBOOK_JWT_RT_KEY 注入高强度随机密钥
++  access_secret: ""
++  refresh_secret: ""
++  access_ttl_minutes: 30
++  refresh_ttl_hours: 168
+ 
+ # 浏览器跨域：须包含前端页面的 Origin（与地址栏完全一致：协议+主机+端口），否则 OPTIONS 预检会 403。
+ # GIN 访问日志里的客户端 IP 不是 Origin；以 Network → Request Headers 里的 Origin 为准。
+ # 前端在默认 80 端口时 Origin 常无「:80」，与 http://IP:80 字符串不同；可写 http://IP:*（代码会同时放行无端口 Origin）或直接写 http://IP。
+ web:
++  enable_debug_routes: false
++  ratelimit:
++    enable: true
++    global_rps: 300
++    code_per_minute: 5
++    publish_per_minute: 15
+   cors_allow_origins:
+     - "http://localhost:3000"
+     - "http://127.0.0.1:3000"
+@@ -48,6 +62,9 @@ grpc:
+     search:
+       name: "search"
+       secure: false
++    reward:
++      name: "reward"
++      secure: false
+ 
+ # 发布前内容审核（默认 local，仅敏感词兜底）
+ # provider 支持：local | deepseek | openai
+diff --git a/webook/config/myjson.json b/webook/config/myjson.json
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/webook/deploy/nginx-80-proxy.example.conf b/webook/deploy/nginx-80-proxy.example.conf
+index e066b19..eb1859d 100644
+--- a/webook/deploy/nginx-80-proxy.example.conf
++++ b/webook/deploy/nginx-80-proxy.example.conf
+@@ -77,7 +77,7 @@ server {
+         proxy_set_header X-Forwarded-Proto $scheme;
+     }
+ 
+-    location ^~ /test {
++    location ^~ /digest {
+         proxy_pass http://127.0.0.1:8080;
+         proxy_http_version 1.1;
+         proxy_set_header Host $host;
+@@ -86,9 +86,9 @@ server {
+         proxy_set_header X-Forwarded-Proto $scheme;
+     }
+ 
+-    # ---------- Next.js（生产：先 npm run build，再 npm run start）----------
++    # ---------- Next.js（生产：先 npm run build，再 npm run start -- -p 3100）----------
+     location / {
+-        proxy_pass http://127.0.0.1:3000;
++        proxy_pass http://127.0.0.1:3100;
+         proxy_http_version 1.1;
+         proxy_set_header Upgrade $http_upgrade;
+         proxy_set_header Connection "upgrade";
+diff --git a/webook/internal/domain/article.go b/webook/internal/domain/article.go
+index 623c864..08df66b 100644
+--- a/webook/internal/domain/article.go
++++ b/webook/internal/domain/article.go
+@@ -1,6 +1,12 @@
+ package domain
+ 
+-import "time"
++import (
++	"regexp"
++	"strings"
++	"time"
++)
++
++var reHTMLTag = regexp.MustCompile(`<[^>]*>`)
+ 
+ type Article struct {
+ 	Id      int64
+@@ -13,12 +19,15 @@ type Article struct {
+ 	Utime  time.Time
+ }
+ 
++// Abstract 提取去除 HTML 标签后的纯文本摘要，避免截断在半个标签或巨幅 Base64 图片字符串中间。
+ func (a Article) Abstract() string {
+-	cs := []rune(a.Content)
+-	if len(cs) < 100 {
+-		return a.Content
++	plain := reHTMLTag.ReplaceAllString(a.Content, " ")
++	plain = strings.Join(strings.Fields(plain), " ")
++	cs := []rune(plain)
++	if len(cs) <= 120 {
++		return plain
+ 	}
+-	return string(cs[:100])
++	return string(cs[:120]) + "…"
+ }
+ 
+ type ArticleStatus uint8
+@@ -68,7 +77,3 @@ type Author struct {
+ 	Id   int64
+ 	Name string
+ }
+-
+-//type AuthorV1 struct {
+-//	article []Article
+-//}
+diff --git a/webook/internal/integration/startup/wire_gen.go b/webook/internal/integration/startup/wire_gen.go
+index dc3537b..ed6fedf 100644
+--- a/webook/internal/integration/startup/wire_gen.go
++++ b/webook/internal/integration/startup/wire_gen.go
+@@ -1,4 +1,4 @@
+-﻿// Code generated by Wire. DO NOT EDIT.
++// Code generated by Wire. DO NOT EDIT.
+ 
+ //go:generate go run -mod=mod github.com/google/wire/cmd/wire
+ //go:build !wireinject
+@@ -52,7 +52,7 @@ func InitWebServer() *gin.Engine {
+ 	articleService := service.NewArticleService(articleRepository, loggerV1, producer)
+ 	clientv3Client := ioc.InitEtcd()
+ 	interactiveServiceClient := ioc.InitIntrGRPCClientV1(clientv3Client)
+-	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, nil, nil)
++	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, nil, nil, nil)
+ 	commentHandler := web.NewCommentHandler(nil, userService)
+ 	searchHandler := web.NewSearchHandler(nil)
+ 	aiNewsDigestHandler := web.NewAiNewsDigestHandler(gormDB)
+@@ -75,7 +75,7 @@ func InitArticleHandler(dao3 article.ArticleDAO) *web.ArticleHandler {
+ 	articleService := service.NewArticleService(articleRepository, loggerV1, producer)
+ 	clientv3Client := ioc.InitEtcd()
+ 	interactiveServiceClient := ioc.InitIntrGRPCClientV1(clientv3Client)
+-	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, nil, nil)
++	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, nil, nil, nil)
+ 	return articleHandler
+ }
+ 
+diff --git a/webook/internal/loggerxxx/logger.go b/webook/internal/loggerxxx/logger.go
+deleted file mode 100644
+index 178a096..0000000
+--- a/webook/internal/loggerxxx/logger.go
++++ /dev/null
+@@ -1,14 +0,0 @@
+-package loggerxxx
+-
+-import "go.uber.org/zap"
+-
+-var Logger *zap.Logger
+-
+-func InitLogger(l *zap.Logger) {
+-	Logger = l
+-}
+-
+-// main 函数调用一下
+-func InitLoggerV1() {
+-	Logger, _ = zap.NewDevelopment()
+-}
+diff --git a/webook/internal/repository/article/article.go b/webook/internal/repository/article/article.go
+index aca6950..7b62a9e 100644
+--- a/webook/internal/repository/article/article.go
++++ b/webook/internal/repository/article/article.go
+@@ -1,4 +1,4 @@
+-﻿package article
++package article
+ 
+ import (
+ 	"context"
+@@ -78,12 +78,15 @@ func (repo *CachedArticleRepository) GetPublishedById(ctx context.Context, id in
+ 		Ctime: time.UnixMilli(art.Ctime),
+ 		Utime: time.UnixMilli(art.Utime),
+ 	}
+-	// 也可以同步
++	// 异步写缓存：脱离 HTTP 请求取消生命周期并附带独立超时
++	baseCtx := context.WithoutCancel(ctx)
+ 	go func() {
+-		cacheErr := repo.cache.SetPub(ctx, res)
++		cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
++		defer cancel()
++		cacheErr := repo.cache.SetPub(cCtx, res)
+ 		if cacheErr != nil {
+ 			repo.l.Error("缓存已发表文章失败", logger.Error(cacheErr),
+-				logger.Int64("uid", res.Id))
++				logger.Int64("aid", res.Id))
+ 		}
+ 	}()
+ 	return res, nil
+@@ -107,8 +110,11 @@ func (repo *CachedArticleRepository) List(ctx context.Context, uid int64, offset
+ 	if offset == 0 && limit <= 100 {
+ 		data, err := repo.cache.GetFirstPage(ctx, uid)
+ 		if err == nil {
++			baseCtx := context.WithoutCancel(ctx)
+ 			go func() {
+-				repo.preCache(ctx, data)
++				cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
++				defer cancel()
++				repo.preCache(cCtx, data)
+ 			}()
+ 			return data, err
+ 		}
+@@ -120,13 +126,16 @@ func (repo *CachedArticleRepository) List(ctx context.Context, uid int64, offset
+ 	data := slice.Map[article.Article, domain.Article](res, func(idx int, src article.Article) domain.Article {
+ 		return repo.toDomain(src)
+ 	})
+-	// 回写缓存，可以异步也可以同步
++	// 回写缓存，脱离请求取消生命周期
++	baseCtx := context.WithoutCancel(ctx)
+ 	go func() {
+-		cacheErr := repo.cache.SetFirstPage(ctx, uid, data)
++		cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
++		defer cancel()
++		cacheErr := repo.cache.SetFirstPage(cCtx, uid, data)
+ 		if cacheErr != nil {
+ 			repo.l.Error("回写缓存失败", logger.Error(cacheErr))
+ 		}
+-		repo.preCache(ctx, data)
++		repo.preCache(cCtx, data)
+ 	}()
+ 	return data, nil
+ }
+@@ -191,21 +200,24 @@ func (repo *CachedArticleRepository) Sync(ctx context.Context,
+ 	}
+ 	// 异步更新缓存：必须先清读者端缓存，否则 GetPublishedById 仍可能命中旧的半截 JSON；
+ 	// 且必须用 Sync 返回的 id 写回 pubArt.Id，避免新建文章时 Id 仍为 0 导致写错 Redis key。
++	baseCtx := context.WithoutCancel(ctx)
+ 	go func(savedId int64) {
++		cCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
++		defer cancel()
+ 		pubArt := art
+ 		pubArt.Id = savedId
+ 		author := pubArt.Author.Id
+-		cacheErr := repo.cache.DelFirstPage(ctx, author)
++		cacheErr := repo.cache.DelFirstPage(cCtx, author)
+ 		if cacheErr != nil {
+ 			repo.l.Error("删除第一页缓存失败",
+ 				logger.Int64("author", author), logger.Error(cacheErr))
+ 		}
+-		cacheErr = repo.cache.DelPub(ctx, savedId)
++		cacheErr = repo.cache.DelPub(cCtx, savedId)
+ 		if cacheErr != nil {
+ 			repo.l.Error("删除读者端文章缓存失败",
+ 				logger.Int64("aid", savedId), logger.Error(cacheErr))
+ 		}
+-		user, userErr := repo.userRepo.FindById(ctx, author)
++		user, userErr := repo.userRepo.FindById(cCtx, author)
+ 		if userErr != nil {
+ 			repo.l.Error("提前设置缓存准备用户信息失败",
+ 				logger.Int64("uid", author), logger.Error(userErr))
+@@ -214,7 +226,7 @@ func (repo *CachedArticleRepository) Sync(ctx context.Context,
+ 			Id:   user.Id,
+ 			Name: user.Nickname,
+ 		}
+-		cacheErr = repo.cache.SetPub(ctx, pubArt)
++		cacheErr = repo.cache.SetPub(cCtx, pubArt)
+ 		if cacheErr != nil {
+ 			repo.l.Error("提前设置缓存失败",
+ 				logger.Int64("author", author), logger.Error(cacheErr))
+diff --git a/webook/internal/repository/user.go b/webook/internal/repository/user.go
+index 5dc79f5..e1e836c 100644
+--- a/webook/internal/repository/user.go
++++ b/webook/internal/repository/user.go
+@@ -1,4 +1,4 @@
+-﻿package repository
++package repository
+ 
+ import (
+ 	"context"
+@@ -123,11 +123,11 @@ func (r *CacheUserRepository) FindById(ctx context.Context, id int64) (domain.Us
+ 	//if err != nil {
+ 	//	// 打日志，做监控就好
+ 	//}
++	baseCtx := context.WithoutCancel(ctx)
+ 	go func() {
+-		err = r.cache.Set(ctx, u)
+-		if err != nil {
+-			// 打日志，做监控就好
+-		}
++		cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
++		defer cancel()
++		_ = r.cache.Set(cCtx, u)
+ 	}()
+ 	return u, nil
+ 	// 这里怎么办 err = io.EOF
+diff --git a/webook/internal/service/article.go b/webook/internal/service/article.go
+index b4f7f1e..054163a 100644
+--- a/webook/internal/service/article.go
++++ b/webook/internal/service/article.go
+@@ -1,4 +1,4 @@
+-﻿package service
++package service
+ 
+ import (
+ 	"context"
+@@ -47,28 +47,35 @@ func (a *articleService) GetPublishedById(ctx context.Context,
+ 	id, uid int64) (domain.Article, error) {
+ 	art, err := a.repo.GetPublishedById(ctx, id)
+ 	if err == nil {
+-		go func() {
+-			// 生产者也可以通过修改批量来提高性能
+-			er := a.producer.ProduceReadEvent(ctx, article2.ReadEvent{
+-				// 即便消费者要用 art 里面的数据
+-				// 让它去查询，不要再 events 里面带
+-				Uid: uid,
+-				Aid: id,
+-			})
+-			if er != nil {
+-				a.l.Error("记录阅读事件失败",
+-					logger.Int64("art_id", id),
+-					logger.Int64("uid", uid),
+-					logger.Error(er))
+-			}
+-		}()
+-		go func() {
+-			// 改批量的做法
+-			a.ch <- ReadInfo{
+-				aid: id,
+-				uid: uid,
+-			}
+-		}()
++		baseCtx := context.WithoutCancel(ctx)
++		if a.producer != nil {
++			go func() {
++				pubCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
++				defer cancel()
++				// 生产者也可以通过修改批量来提高性能
++				er := a.producer.ProduceReadEvent(pubCtx, article2.ReadEvent{
++					// 即便消费者要用 art 里面的数据
++					// 让它去查询，不要再 events 里面带
++					Uid: uid,
++					Aid: id,
++				})
++				if er != nil {
++					a.l.Error("记录阅读事件失败",
++						logger.Int64("art_id", id),
++						logger.Int64("uid", uid),
++						logger.Error(er))
++				}
++			}()
++		}
++		// 仅在启用批量通道（NewArticleServiceV2）时投递，避免 ch == nil 时永久阻塞导致 Goroutine 泄漏
++		if a.ch != nil {
++			go func() {
++				select {
++				case a.ch <- ReadInfo{aid: id, uid: uid}:
++				case <-time.After(time.Second):
++				}
++			}()
++		}
+ 	}
+ 	return art, err
+ }
+diff --git a/webook/internal/web/artical.go b/webook/internal/web/artical.go
+index 404e4f7..70f0e34 100644
+--- a/webook/internal/web/artical.go
++++ b/webook/internal/web/artical.go
+@@ -1,4 +1,4 @@
+-﻿package web
++package web
+ 
+ import (
+ 	"context"
+@@ -48,7 +48,8 @@ func NewArticleHandler(svc service.ArticleService,
+ 	intrSvc intrv1.InteractiveServiceClient,
+ 	l logger.LoggerV1,
+ 	rankingRepo repository.RankingRepository,
+-	followSvc followv1.FollowServiceClient) *ArticleHandler {
++	followSvc followv1.FollowServiceClient,
++	rewardSvc rewardv1.RewardServiceClient) *ArticleHandler {
+ 	return &ArticleHandler{
+ 		svc:         svc,
+ 		l:           l,
+@@ -56,6 +57,7 @@ func NewArticleHandler(svc service.ArticleService,
+ 		intrSvc:     intrSvc,
+ 		rankingRepo: rankingRepo,
+ 		followSvc:   followSvc,
++		rewardSvc:   rewardSvc,
+ 	}
+ }
+ 
+@@ -458,19 +460,23 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
+ 		return
+ 	}
+ 
+-	// 增加阅读计数。
+-	go func() {
+-		// 你都异步了，怎么还说有巨大的压力呢？
+-		// 开一个 goroutine，异步去执行
+-		_, er := a.intrSvc.IncrReadCnt(ctx, &intrv1.IncrReadCntRequest{
+-			Biz: a.biz, BizId: art.Id,
+-		})
+-		if er != nil {
+-			a.l.Error("增加阅读计数失败",
+-				logger.Int64("aid", art.Id),
+-				logger.Error(err))
+-		}
+-	}()
++	// 增加阅读计数：脱离 HTTP 请求取消生命周期（保留链路 Trace 值），并设置独立超时
++	reqBaseCtx := context.WithoutCancel(ctx.Request.Context())
++	aid := art.Id
++	if a.intrSvc != nil {
++		go func() {
++			rpcCtx, cancel := context.WithTimeout(reqBaseCtx, 3*time.Second)
++			defer cancel()
++			_, er := a.intrSvc.IncrReadCnt(rpcCtx, &intrv1.IncrReadCntRequest{
++				Biz: a.biz, BizId: aid,
++			})
++			if er != nil {
++				a.l.Error("增加阅读计数失败",
++					logger.Int64("aid", aid),
++					logger.Error(er))
++			}
++		}()
++	}
+ 
+ 	// ctx.Set("art", art)
+ 	intr := getResp.Intr
+@@ -518,7 +524,7 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
+ 			Id:      art.Id,
+ 			Title:   art.Title,
+ 			Status:  art.Status.ToUint8(),
+-			Content: art.Content,
++			Content: sanitizeArticleHTML(art.Content),
+ 			// 要把作者信息带出去
+ 			Author:     art.Author.Name,
+ 			AuthorId:   art.Author.Id,
+@@ -601,6 +607,8 @@ func (h *ArticleHandler) Publish(ctx *gin.Context) {
+ 		h.l.Error("未发现用户的 session 信息")
+ 		return
+ 	}
++	req.Title = strings.TrimSpace(req.Title)
++	req.Content = sanitizeArticleHTML(req.Content)
+ 	startedAt := time.Now()
+ 	rt := currentModerationRuntimeInfo()
+ 	h.l.Info("审核配置快照",
+@@ -716,8 +724,8 @@ func (h *ArticleHandler) Edit(ctx *gin.Context) {
+ 		h.l.Error("未发现用户的 session 信息")
+ 		return
+ 	}
+-	// 检测输入，跳过这一步
+-	// 调用 svc 的代码
++	req.Title = strings.TrimSpace(req.Title)
++	req.Content = sanitizeArticleHTML(req.Content)
+ 	id, err := h.svc.Save(ctx, req.toDomain(claims.Id))
+ 	if err != nil {
+ 		ctx.JSON(http.StatusOK, Result{
+@@ -764,30 +772,34 @@ func (h *ArticleHandler) List(ctx *gin.Context, req ListReq, uc ijwt.UserClaims)
+ }
+ 
+ func (h *ArticleHandler) Reward(ctx *gin.Context, req RewardReq, uc ijwt.UserClaims) (ginx.Result, error) {
+-	art, err := h.svc.GetPublishedById(ctx, req.Id, uc.Id)
++	if req.Id <= 0 || req.Amount <= 0 {
++		return ginx.Result{Code: 4, Msg: "参数错误"}, nil
++	}
++	if h.rewardSvc == nil {
++		return ginx.Result{Code: 5, Msg: "打赏服务暂不可用"}, fmt.Errorf("reward service client is nil")
++	}
++	reqCtx := ctx.Request.Context()
++	art, err := h.svc.GetPublishedById(reqCtx, req.Id, uc.Id)
+ 	if err != nil {
+-		return ginx.Result{}, err
+-	}
+-	// 我要在这里实现打赏
+-	// 拿到一个打赏的二维码
+-	// 我不是直接调用支付，而是调用打赏
+-	// 打赏什么东西，谁打赏，打赏多少钱？
+-	resp, err := h.rewardSvc.PreReward(ctx, &rewardv1.PreRewardRequest{
+-		Biz:   "article",
+-		BizId: req.Id,
+-		Uid:   uc.Id,
+-		Amt:   req.Amount,
+-		// 创作者是谁？
++		return ginx.Result{Code: 5, Msg: "系统错误"}, err
++	}
++	rpcCtx, cancel := context.WithTimeout(reqCtx, 3*time.Second)
++	defer cancel()
++	resp, err := h.rewardSvc.PreReward(rpcCtx, &rewardv1.PreRewardRequest{
++		Biz:       "article",
++		BizId:     req.Id,
++		Uid:       uc.Id,
++		Amt:       req.Amount,
+ 		TargetUid: art.Author.Id,
+-		// 这个地方用作者呢？还是用标题呢？
+-		// 作者写得好
+-		BizName: art.Title,
++		BizName:   art.Title,
+ 	})
++	if err != nil {
++		return ginx.Result{Code: 5, Msg: "打赏服务调用失败"}, err
++	}
+ 	return ginx.Result{
+ 		Data: map[string]any{
+-			"codeURL": resp.CodeUrl,
+-			// 代表的是这一次的打赏
+-			"rid": resp.Rid,
++			"codeURL": resp.GetCodeUrl(),
++			"rid":     resp.GetRid(),
+ 		},
+ 	}, nil
+ }
+diff --git a/webook/internal/web/artical_test.go b/webook/internal/web/artical_test.go
+index f1c19c6..ff666d5 100644
+--- a/webook/internal/web/artical_test.go
++++ b/webook/internal/web/artical_test.go
+@@ -1,4 +1,4 @@
+-﻿package web
++package web
+ 
+ import (
+ 	"bytes"
+@@ -8,23 +8,21 @@ import (
+ 	"net/http/httptest"
+ 	"testing"
+ 
++	"github.com/gin-gonic/gin"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
+ 	"github.com/webook-project/webook/webook/internal/domain"
+ 	"github.com/webook-project/webook/webook/internal/service"
+ 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
+ 	"github.com/webook-project/webook/webook/pkg/logger"
+-	"github.com/gin-gonic/gin"
+-	"github.com/stretchr/testify/assert"
+-	"github.com/stretchr/testify/require"
+ 	"go.uber.org/mock/gomock"
+ )
+ 
+ func TestArticleHandler_Publish(t *testing.T) {
+ 	testCases := []struct {
+-		name string
+-
+-		mock func(ctrl *gomock.Controller) service.ArticleService
+-		reqBody string
+-
++		name     string
++		mock     func(ctrl *gomock.Controller) service.ArticleService
++		reqBody  string
+ 		wantCode int
+ 		wantRes  Result
+ 	}{
+@@ -49,7 +47,6 @@ func TestArticleHandler_Publish(t *testing.T) {
+ 			wantCode: http.StatusOK,
+ 			wantRes: Result{
+ 				Data: float64(1),
+-				Msg:  "ok",
+ 			},
+ 		},
+ 		{
+@@ -73,7 +70,7 @@ func TestArticleHandler_Publish(t *testing.T) {
+ 			wantCode: http.StatusOK,
+ 			wantRes: Result{
+ 				Code: 5,
+-				Msg:  "系统失败",
++				Msg:  "系统错误",
+ 			},
+ 		},
+ 	}
+@@ -83,24 +80,21 @@ func TestArticleHandler_Publish(t *testing.T) {
+ 			defer ctrl.Finish()
+ 
+ 			server := gin.Default()
+-			// 模拟登录态
++			// 与 login_jwt 中间件保持一致：键为 "users"，值为 ijwt.UserClaims
+ 			server.Use(func(ctx *gin.Context) {
+-				ctx.Set("claims", &ijwt.UserClaims{
++				ctx.Set("users", ijwt.UserClaims{
+ 					Id: 1,
+ 				})
+ 			})
+-			h := NewArticleHandler(tc.mock(ctrl), nil, &logger.NopLogger{}, nil, nil)
++			h := NewArticleHandler(tc.mock(ctrl), nil, &logger.NopLogger{}, nil, nil, nil)
+ 			h.RegisterRoutes(server)
+ 			req, err := http.NewRequest(http.MethodPost,
+ 				"/articles/publish", bytes.NewBuffer([]byte(tc.reqBody)))
+ 			require.NoError(t, err)
+-
+ 			req.Header.Set("Content-Type", "application/json")
+ 
+ 			resp := httptest.NewRecorder()
+-
+ 			server.ServeHTTP(resp, req)
+-			// 检查响应状态码是否为200
+ 			assert.Equal(t, tc.wantCode, resp.Code)
+ 			if resp.Code != http.StatusOK {
+ 				return
+diff --git a/webook/internal/web/html_sanitize.go b/webook/internal/web/html_sanitize.go
+new file mode 100644
+index 0000000..06a2990
+--- /dev/null
++++ b/webook/internal/web/html_sanitize.go
+@@ -0,0 +1,217 @@
++package web
++
++import (
++	"bytes"
++	"strings"
++
++	"golang.org/x/net/html"
++	"golang.org/x/net/html/atom"
++)
++
++var allowedRichTextTags = map[string]bool{
++	"p": true, "br": true, "hr": true,
++	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
++	"strong": true, "b": true, "em": true, "i": true, "u": true, "s": true, "del": true, "strike": true,
++	"sub": true, "sup": true, "mark": true,
++	"blockquote": true, "pre": true, "code": true,
++	"ul": true, "ol": true, "li": true,
++	"table": true, "thead": true, "tbody": true, "tfoot": true, "tr": true, "th": true, "td": true,
++	"a": true, "img": true, "span": true, "div": true,
++}
++
++var droppedSubtreeTags = map[string]bool{
++	"script": true, "style": true, "iframe": true, "object": true,
++	"embed": true, "svg": true, "math": true, "form": true,
++	"meta": true, "link": true, "base": true, "noscript": true, "template": true,
++}
++
++var allowedCommonAttrs = map[string]bool{
++	"class": true,
++	"align": true,
++}
++
++var allowedTagAttrs = map[string]map[string]bool{
++	"a":   {"href": true, "title": true, "target": true, "rel": true},
++	"img": {"src": true, "alt": true, "title": true, "width": true, "height": true},
++	"th":  {"colspan": true, "rowspan": true, "width": true},
++	"td":  {"colspan": true, "rowspan": true, "width": true},
++}
++
++// sanitizeArticleHTML 使用白名单解析并清洗富文本 HTML（兼容 WangEditor 输出），阻断存储型 XSS。
++func sanitizeArticleHTML(raw string) string {
++	if strings.TrimSpace(raw) == "" {
++		return ""
++	}
++	ctxNode := &html.Node{
++		Type:     html.ElementNode,
++		DataAtom: atom.Div,
++		Data:     "div",
++	}
++	nodes, err := html.ParseFragment(strings.NewReader(raw), ctxNode)
++	if err != nil {
++		return html.EscapeString(raw)
++	}
++	var buf bytes.Buffer
++	for _, n := range nodes {
++		renderSanitizedNode(&buf, n)
++	}
++	return buf.String()
++}
++
++func renderSanitizedNode(buf *bytes.Buffer, n *html.Node) {
++	switch n.Type {
++	case html.TextNode:
++		buf.WriteString(html.EscapeString(n.Data))
++	case html.ElementNode:
++		tag := strings.ToLower(n.Data)
++		if droppedSubtreeTags[tag] {
++			return
++		}
++		if !allowedRichTextTags[tag] {
++			// 非白名单容器标签：剥离标签本身，保留内部安全文本/子节点
++			for c := n.FirstChild; c != nil; c = c.NextSibling {
++				renderSanitizedNode(buf, c)
++			}
++			return
++		}
++		cleanNode := &html.Node{
++			Type:     html.ElementNode,
++			DataAtom: n.DataAtom,
++			Data:     tag,
++			Attr:     sanitizeAttributes(tag, n.Attr),
++		}
++		if tag == "br" || tag == "hr" || tag == "img" {
++			_ = html.Render(buf, cleanNode)
++			return
++		}
++		// 写入起始标签
++		var tmp bytes.Buffer
++		_ = html.Render(&tmp, cleanNode)
++		rendered := tmp.String()
++		closeTag := "</" + tag + ">"
++		openTag := strings.TrimSuffix(rendered, closeTag)
++		buf.WriteString(openTag)
++		for c := n.FirstChild; c != nil; c = c.NextSibling {
++			renderSanitizedNode(buf, c)
++		}
++		buf.WriteString(closeTag)
++	default:
++		// 忽略注释、DOCTYPE 等节点
++	}
++}
++
++func sanitizeAttributes(tag string, attrs []html.Attribute) []html.Attribute {
++	var out []html.Attribute
++	hasTargetBlank := false
++	for _, a := range attrs {
++		key := strings.ToLower(strings.TrimSpace(a.Key))
++		if key == "" || strings.HasPrefix(key, "on") {
++			continue
++		}
++		val := strings.TrimSpace(a.Val)
++		if key == "style" {
++			safeStyle := sanitizeInlineStyle(val)
++			if safeStyle != "" {
++				out = append(out, html.Attribute{Key: "style", Val: safeStyle})
++			}
++			continue
++		}
++		if !allowedCommonAttrs[key] && !allowedTagAttrs[tag][key] {
++			continue
++		}
++		if tag == "a" && key == "href" {
++			if !isSafeLinkURL(val) {
++				continue
++			}
++		}
++		if tag == "a" && key == "target" {
++			if val != "_blank" && val != "_self" {
++				continue
++			}
++			if val == "_blank" {
++				hasTargetBlank = true
++			}
++		}
++		if tag == "a" && key == "rel" {
++			continue
++		}
++		if tag == "img" && key == "src" {
++			if !isSafeImageSrc(val) {
++				continue
++			}
++		}
++		out = append(out, html.Attribute{Key: key, Val: val})
++	}
++	if tag == "a" && hasTargetBlank {
++		out = append(out, html.Attribute{Key: "rel", Val: "noopener noreferrer"})
++	}
++	return out
++}
++
++func isSafeLinkURL(raw string) bool {
++	lower := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(raw), " ", ""))
++	if lower == "" {
++		return false
++	}
++	return strings.HasPrefix(lower, "http://") ||
++		strings.HasPrefix(lower, "https://") ||
++		strings.HasPrefix(lower, "mailto:") ||
++		strings.HasPrefix(lower, "/") ||
++		strings.HasPrefix(lower, "#")
++}
++
++func isSafeImageSrc(raw string) bool {
++	lower := strings.ToLower(strings.TrimSpace(raw))
++	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "/") {
++		return true
++	}
++	// 允许 WangEditor 本地上传生成的非 SVG 位图 Data URL（排除 image/svg+xml 以防内嵌脚本）
++	for _, prefix := range []string{
++		"data:image/png;base64,",
++		"data:image/jpeg;base64,",
++		"data:image/jpg;base64,",
++		"data:image/gif;base64,",
++		"data:image/webp;base64,",
++	} {
++		if strings.HasPrefix(lower, prefix) {
++			return true
++		}
++	}
++	return false
++}
++
++var allowedCSSProps = map[string]bool{
++	"color":            true,
++	"background-color": true,
++	"text-align":       true,
++	"font-size":        true,
++	"font-weight":      true,
++	"font-style":       true,
++	"text-decoration":  true,
++	"text-indent":      true,
++	"line-height":      true,
++	"width":            true,
++	"max-width":        true,
++	"height":           true,
++}
++
++func sanitizeInlineStyle(style string) string {
++	lower := strings.ToLower(style)
++	if strings.Contains(lower, "expression") || strings.Contains(lower, "javascript:") || strings.Contains(lower, "url(") {
++		return ""
++	}
++	parts := strings.Split(style, ";")
++	var safe []string
++	for _, p := range parts {
++		kv := strings.SplitN(p, ":", 2)
++		if len(kv) != 2 {
++			continue
++		}
++		prop := strings.ToLower(strings.TrimSpace(kv[0]))
++		val := strings.TrimSpace(kv[1])
++		if allowedCSSProps[prop] && val != "" && !strings.ContainsAny(val, "<>"'\") {
++			safe = append(safe, prop+": "+val)
++		}
++	}
++	return strings.Join(safe, "; ")
++}
+diff --git a/webook/internal/web/html_sanitize_test.go b/webook/internal/web/html_sanitize_test.go
+new file mode 100644
+index 0000000..7f7d804
+--- /dev/null
++++ b/webook/internal/web/html_sanitize_test.go
+@@ -0,0 +1,32 @@
++package web
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/stretchr/testify/assert"
++)
++
++func TestSanitizeArticleHTML(t *testing.T) {
++	t.Parallel()
++
++	t.Run("剥离 script/onerror/javascript 伪协议并保留富文本与安全图片", func(t *testing.T) {
++		raw := `<p style="color: #333; background-image: url(javascript:alert(1))">正常段落<strong>加粗</strong></p>` +
++			`<script>alert('xss')</script>` +
++			`<img src="x" onerror="alert(document.cookie)" alt="pic">` +
++			`<a href="javascript:alert(1)">恶意链接</a>` +
++			`<a href="https://example.com" target="_blank">安全外链</a>` +
++			`<img src="data:image/svg+xml;base64,PHN2Zz4=">` +
++			`<img src="data:image/png;base64,iVBORw0KGgo=" alt="ok">`
++		got := sanitizeArticleHTML(raw)
++
++		assert.NotContains(t, got, "<script")
++		assert.NotContains(t, got, "onerror")
++		assert.NotContains(t, got, "javascript:")
++		assert.NotContains(t, got, "image/svg+xml")
++		assert.Contains(t, got, "<strong>加粗</strong>")
++		assert.Contains(t, got, `rel="noopener noreferrer"`)
++		assert.Contains(t, got, `data:image/png;base64,iVBORw0KGgo=`)
++		assert.True(t, strings.Contains(got, `style="color: #333"`))
++	})
++}
+diff --git a/webook/internal/web/jwt/redis_jwt.go b/webook/internal/web/jwt/redis_jwt.go
+index 8e11c2e..ccc4cfc 100644
+--- a/webook/internal/web/jwt/redis_jwt.go
++++ b/webook/internal/web/jwt/redis_jwt.go
+@@ -4,6 +4,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
++	"os"
+ 	"strings"
+ 	"time"
+ 
+@@ -11,22 +12,63 @@ import (
+ 	"github.com/golang-jwt/jwt/v5"
+ 	"github.com/google/uuid"
+ 	"github.com/redis/go-redis/v9"
++	"github.com/spf13/viper"
++	"go.uber.org/zap"
+ )
+ 
+-var (
+-	AtKey = []byte("TtJfNSDtxB3X8uNU6MtVQaFjuzvBtup5")
+-	RtKey = []byte("TtJfNSDtxB3X8xNU6MtVQaajuzvBtup5")
++const (
++	defaultDevAtKey = "webook-dev-only-access-secret-change-in-prod-32b"
++	defaultDevRtKey = "webook-dev-only-refresh-secret-change-in-prod-32"
+ )
+ 
+ type RedisJWTHandler struct {
+-	// access_token key
+-	atKey []byte
+-	// refresh_token key
+-	rtKey []byte
+-	cmd   redis.Cmdable
++	atKey      []byte
++	rtKey      []byte
++	accessTTL  time.Duration
++	refreshTTL time.Duration
++	cmd        redis.Cmdable
++}
++
++func NewRedisJWTHandler(cmd redis.Cmdable) Handler {
++	atSecret := resolveSecret("WEBOOK_JWT_AT_KEY", "jwt.access_secret", defaultDevAtKey)
++	rtSecret := resolveSecret("WEBOOK_JWT_RT_KEY", "jwt.refresh_secret", defaultDevRtKey)
++
++	accessMin := viper.GetInt("jwt.access_ttl_minutes")
++	if accessMin <= 0 {
++		accessMin = 30 // 默认短 token 30 分钟
++	}
++	refreshHours := viper.GetInt("jwt.refresh_ttl_hours")
++	if refreshHours <= 0 {
++		refreshHours = 24 * 7 // 默认长 token 7 天
++	}
++
++	return &RedisJWTHandler{
++		atKey:      []byte(atSecret),
++		rtKey:      []byte(rtSecret),
++		accessTTL:  time.Duration(accessMin) * time.Minute,
++		refreshTTL: time.Duration(refreshHours) * time.Hour,
++		cmd:        cmd,
++	}
++}
++
++func resolveSecret(envKey, viperKey, fallback string) string {
++	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
++		return v
++	}
++	if v := strings.TrimSpace(viper.GetString(viperKey)); v != "" {
++		return v
++	}
++	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") ||
++		strings.EqualFold(strings.TrimSpace(os.Getenv("WEBOOK_ENV")), "prod") {
++		zap.L().Warn("生产环境未配置 JWT 密钥环境变量，请立即设置 " + envKey)
++	}
++	return fallback
+ }
+ 
+ func (h *RedisJWTHandler) CheckSession(ctx *gin.Context, ssid string) error {
++	if ssid == "" {
++		return errors.New("empty session id")
++	}
+ 	val, err := h.cmd.Exists(ctx, fmt.Sprintf("users:ssid:%s", ssid)).Result()
+ 	switch err {
+ 	case redis.Nil:
+@@ -41,105 +83,115 @@ func (h *RedisJWTHandler) CheckSession(ctx *gin.Context, ssid string) error {
+ 	}
+ }
+ 
+-func NewRedisJWTHandler(cmd redis.Cmdable) Handler {
+-	return &RedisJWTHandler{
+-		cmd: cmd,
+-	}
+-}
+-func (h RedisJWTHandler) ExtractToken(ctx *gin.Context) string {
+-	// 使用 JWT 进行校验
++func (h *RedisJWTHandler) ExtractToken(ctx *gin.Context) string {
+ 	tokenHeader := ctx.Request.Header.Get("Authorization")
+-	segs := strings.Split(tokenHeader, " ")
+-	if len(segs) != 2 {
++	segs := strings.SplitN(strings.TrimSpace(tokenHeader), " ", 2)
++	if len(segs) != 2 || !strings.EqualFold(segs[0], "Bearer") {
+ 		return ""
+ 	}
+-	return segs[1]
++	return strings.TrimSpace(segs[1])
++}
++
++func (h *RedisJWTHandler) ParseAccessToken(tokenStr string) (UserClaims, error) {
++	var claims UserClaims
++	if tokenStr == "" {
++		return claims, errors.New("empty access token")
++	}
++	token, err := jwt.ParseWithClaims(tokenStr, &claims, func(t *jwt.Token) (any, error) {
++		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
++			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
++		}
++		return h.atKey, nil
++	})
++	if err != nil || token == nil || !token.Valid {
++		return claims, errors.New("invalid access token")
++	}
++	return claims, nil
++}
++
++func (h *RedisJWTHandler) ParseRefreshToken(tokenStr string) (RefreshClaims, error) {
++	var claims RefreshClaims
++	if tokenStr == "" {
++		return claims, errors.New("empty refresh token")
++	}
++	token, err := jwt.ParseWithClaims(tokenStr, &claims, func(t *jwt.Token) (any, error) {
++		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
++			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
++		}
++		return h.rtKey, nil
++	})
++	if err != nil || token == nil || !token.Valid {
++		return claims, errors.New("invalid refresh token")
++	}
++	return claims, nil
+ }
+ 
+-func (h RedisJWTHandler) SetLoginToken(ctx *gin.Context, uid int64) error {
++func (h *RedisJWTHandler) SetLoginToken(ctx *gin.Context, uid int64) error {
+ 	ssid := uuid.New().String()
+-	err := h.SetJWTToken(ctx, uid, ssid)
+-	if err != nil {
++	if err := h.SetJWTToken(ctx, uid, ssid); err != nil {
+ 		return err
+ 	}
+-	err = h.setRefreshToken(ctx, uid, ssid)
+-	return err
++	return h.setRefreshToken(ctx, uid, ssid)
+ }
+ 
+-func (h RedisJWTHandler) ClearToken(ctx *gin.Context) error {
++// RotateTokens 刷新时将旧 ssid 写入吊销名单并签发全新长短 Token，实现 refresh_token 一次性轮换。
++func (h *RedisJWTHandler) RotateTokens(ctx *gin.Context, uid int64, oldSsid string) error {
++	if oldSsid != "" && h.cmd != nil {
++		if err := h.cmd.Set(ctx, fmt.Sprintf("users:ssid:%s", oldSsid), "rotated", h.refreshTTL).Err(); err != nil {
++			return err
++		}
++	}
++	return h.SetLoginToken(ctx, uid)
++}
++
++func (h *RedisJWTHandler) ClearToken(ctx *gin.Context) error {
+ 	ctx.Header("x-jwt-token", "")
+ 	ctx.Header("x-refresh-token", "")
+ 
+-	// 与 middleware/login_jwt.go 一致：键为 "users"，值为 UserClaims（值类型，非指针）
+ 	c, ok := ctx.Get("users")
+ 	if !ok {
+-		ctx.String(http.StatusOK, "系统错误")
+ 		return fmt.Errorf("missing user claims in context")
+ 	}
+ 	claims, ok := c.(UserClaims)
+ 	if !ok {
+-		ctx.String(http.StatusOK, "系统错误")
+ 		return fmt.Errorf("invalid user claims type in context")
+ 	}
+-	err := h.cmd.Set(ctx, fmt.Sprintf("users:ssid:%s", claims.Ssid),
+-		"", time.Hour*24*7).Err()
+-	return err
+-}
+-
+-func (h RedisJWTHandler) CheckToken(ctx *gin.Context, ssid string) error {
+-	val, err := h.cmd.Exists(ctx, fmt.Sprintf("users:ssid:%s", ssid)).Result()
+-	switch err {
+-	case redis.Nil:
+-		return nil
+-	case nil:
+-		if val == 0 {
+-			return nil
+-		}
+-		return errors.New("token无效")
+-	default:
+-		return err
+-	}
++	return h.cmd.Set(ctx, fmt.Sprintf("users:ssid:%s", claims.Ssid),
++		"logout", h.refreshTTL).Err()
+ }
+ 
+-func (h RedisJWTHandler) setRefreshToken(ctx *gin.Context,
+-	uid int64, ssid string) error {
++func (h *RedisJWTHandler) setRefreshToken(ctx *gin.Context, uid int64, ssid string) error {
+ 	claims := RefreshClaims{
+ 		RegisteredClaims: jwt.RegisteredClaims{
+-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute * 30)), // 测试用
+-
++			ExpiresAt: jwt.NewNumericDate(time.Now().Add(h.refreshTTL)),
+ 		},
+-		Uid:  uid,
+-		Ssid: ssid,
++		Uid:       uid,
++		Ssid:      ssid,
++		UserAgent: ctx.Request.UserAgent(),
+ 	}
+ 	token := jwt.NewWithClaims(jwt.SigningMethodHS512, claims)
+-	tokenStr, err := token.SignedString(RtKey)
+-
++	tokenStr, err := token.SignedString(h.rtKey)
+ 	if err != nil {
+-		ctx.String(http.StatusInternalServerError, "系统错误")
+ 		return err
+ 	}
+-	// 将token设置到响应头中
+ 	ctx.Header("x-refresh-token", tokenStr)
+ 	return nil
+ }
+ 
+-func (h RedisJWTHandler) SetJWTToken(ctx *gin.Context, uid int64, ssid string) error {
++func (h *RedisJWTHandler) SetJWTToken(ctx *gin.Context, uid int64, ssid string) error {
+ 	claims := UserClaims{
+ 		RegisteredClaims: jwt.RegisteredClaims{
+-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour * 24 * 7)),
++			ExpiresAt: jwt.NewNumericDate(time.Now().Add(h.accessTTL)),
+ 		},
+ 		Id:        uid,
+ 		UserAgent: ctx.Request.UserAgent(),
+ 		Ssid:      ssid,
+ 	}
+ 	token := jwt.NewWithClaims(jwt.SigningMethodHS512, claims)
+-	tokenStr, err := token.SignedString(AtKey)
+-
++	tokenStr, err := token.SignedString(h.atKey)
+ 	if err != nil {
+-		ctx.String(http.StatusInternalServerError, "系统错误")
+ 		return err
+ 	}
+-	// 将token设置到响应头中
+ 	ctx.Header("x-jwt-token", tokenStr)
+ 	return nil
+ }
+diff --git a/webook/internal/web/jwt/types.go b/webook/internal/web/jwt/types.go
+index 1d7efab..5bb4371 100644
+--- a/webook/internal/web/jwt/types.go
++++ b/webook/internal/web/jwt/types.go
+@@ -9,23 +9,24 @@ type Handler interface {
+ 	ExtractToken(ctx *gin.Context) string
+ 	SetLoginToken(ctx *gin.Context, uid int64) error
+ 	SetJWTToken(ctx *gin.Context, uid int64, ssid string) error
++	RotateTokens(ctx *gin.Context, uid int64, oldSsid string) error
++	ParseAccessToken(tokenStr string) (UserClaims, error)
++	ParseRefreshToken(tokenStr string) (RefreshClaims, error)
+ 	ClearToken(ctx *gin.Context) error
+ 	CheckSession(ctx *gin.Context, ssid string) error
+ }
+ 
+ type RefreshClaims struct {
+-	Uid  int64
+-	Ssid string
++	Uid       int64
++	Ssid      string
++	UserAgent string
+ 	jwt.RegisteredClaims
+ }
+ 
+ type UserClaims struct {
+ 	jwt.RegisteredClaims
+-	// 声明你自己的要放进去 token 里面的数据
+-	Id   int64
+-	Ssid string
+-	// 自己随便加
++	Id        int64
++	Ssid      string
+ 	UserAgent string
+-
+-	VIP bool
++	VIP       bool
+ }
+diff --git a/webook/internal/web/middleware/login_jwt.go b/webook/internal/web/middleware/login_jwt.go
+index 55da7cf..85de7f7 100644
+--- a/webook/internal/web/middleware/login_jwt.go
++++ b/webook/internal/web/middleware/login_jwt.go
+@@ -1,13 +1,12 @@
+-﻿package middleware
++package middleware
+ 
+ import (
+ 	"encoding/gob"
+ 	"net/http"
+ 	"time"
+ 
+-	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
+ 	"github.com/gin-gonic/gin"
+-	"github.com/golang-jwt/jwt/v5"
++	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
+ )
+ 
+ // JWT 登录校验中间件
+@@ -30,47 +29,28 @@ func (l *loginJWTMiddlewareBuilder) IgnorePaths(path string) *loginJWTMiddleware
+ func (l *loginJWTMiddlewareBuilder) Build() gin.HandlerFunc {
+ 	gob.Register(time.Now())
+ 	return func(ctx *gin.Context) {
+-		// CORS 预检不带鉴权头；若将来中间件顺序变化，避免对 OPTIONS 做 JWT 校验
+ 		if ctx.Request.Method == http.MethodOptions {
+ 			return
+ 		}
+-		// 不需要登录校验的
+ 		for _, path := range l.paths {
+ 			if ctx.Request.URL.Path == path {
+ 				return
+ 			}
+ 		}
+-		// 使用 JWT 进行校验
+ 		tokenStr := l.ExtractToken(ctx)
+-		claims := ijwt.UserClaims{}
+-		// ParseWithClaims 必须传指针
+-		token, err := jwt.ParseWithClaims(tokenStr, &claims, func(token *jwt.Token) (interface{}, error) {
+-			return []byte("TtJfNSDtxB3X8uNU6MtVQaFjuzvBtup5"), nil
+-		})
+-		if err != nil {
+-			// 没有登录
+-			ctx.AbortWithStatus(http.StatusUnauthorized)
+-			return
+-		}
+-		if !token.Valid || token == nil || claims.Id == 0 {
+-			// 没有登录
++		claims, err := l.ParseAccessToken(tokenStr)
++		if err != nil || claims.Id == 0 {
+ 			ctx.AbortWithStatus(http.StatusUnauthorized)
+ 			return
+ 		}
+ 		if claims.UserAgent != ctx.Request.UserAgent() {
+-			// 安全问题，用户代理不一致
+-			// 监控，记录日志
+ 			ctx.AbortWithStatus(http.StatusUnauthorized)
+-
+ 			return
+ 		}
+-		err = l.CheckSession(ctx, claims.Ssid)
+-		if err != nil {
+-			// 要么 redis 除了问题，要么用户已经登出
++		if err = l.CheckSession(ctx, claims.Ssid); err != nil {
+ 			ctx.AbortWithStatus(http.StatusUnauthorized)
+ 			return
+ 		}
+ 		ctx.Set("users", claims)
+-
+ 	}
+ }
+diff --git a/webook/internal/web/reward.go b/webook/internal/web/reward.go
+index c4b0945..4fc1b39 100644
+--- a/webook/internal/web/reward.go
++++ b/webook/internal/web/reward.go
+@@ -1,68 +1,55 @@
+-﻿package web
++package web
+ 
+ import (
+ 	"context"
++	"time"
++
++	"github.com/gin-gonic/gin"
+ 	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
+ 	"github.com/webook-project/webook/webook/internal/web/jwt"
+ 	"github.com/webook-project/webook/webook/pkg/ginx"
+-	"github.com/gin-gonic/gin"
+-	"time"
+ )
+ 
+ type RewardHandler struct {
+ 	client rewardv1.RewardServiceClient
+-	//artClient articlev1.ArticleServiceClient
+ }
+ 
+-//func NewRewardHandler(client rewardv1.RewardServiceClient,
+-//	artClient articlev1.ArticleServiceClient) *RewardHandler {
+-//	return &RewardHandler{client: client, artClient: artClient}
+-//}
++func NewRewardHandler(client rewardv1.RewardServiceClient) *RewardHandler {
++	return &RewardHandler{client: client}
++}
+ 
+ func (h *RewardHandler) RegisterRoutes(server *gin.Engine) {
+ 	rg := server.Group("/reward")
+ 	rg.POST("/detail",
+-		ginx.WrapBodyAndToken[GetRewardReq](h.GetReward))
+-	//rg.POST("/article",
+-	//	ginx.WrapBodyAndToken[GetRewardReq](h.GetReward))
++		ginx.WrapBodyAndToken[GetRewardReq, jwt.UserClaims](h.GetReward))
+ }
+ 
+ type GetRewardReq struct {
+-	Rid int64
++	Rid int64 `json:"rid"`
+ }
+ 
+-// GetReward 前端传过来一个超长的超时时间，例如说 10s
+-// 后端去轮询
+-// 可能引来巨大的性能问题
+-// 真正优雅的还是前端来轮询
+-// stream
+ func (h *RewardHandler) GetReward(
+ 	ctx *gin.Context,
+ 	req GetRewardReq,
+ 	claims jwt.UserClaims) (ginx.Result, error) {
+-
+-	for {
+-		newCtx, cancel := context.WithTimeout(ctx, time.Second)
+-		resp, err := h.client.GetReward(newCtx, &rewardv1.GetRewardRequest{
+-			Rid: req.Rid,
+-			Uid: claims.Id,
+-		})
+-		cancel()
+-		if err != nil {
+-			return ginx.Result{
+-				Code: 5,
+-				Msg:  "系统错误",
+-			}, err
+-		}
+-		if resp.Status == 1 {
+-			continue
+-		}
++	if h.client == nil {
++		return ginx.Result{Code: 5, Msg: "打赏服务暂不可用"}, nil
++	}
++	rpcCtx, cancel := context.WithTimeout(ctx.Request.Context(), 3*time.Second)
++	defer cancel()
++	resp, err := h.client.GetReward(rpcCtx, &rewardv1.GetRewardRequest{
++		Rid: req.Rid,
++		Uid: claims.Id,
++	})
++	if err != nil {
+ 		return ginx.Result{
+-			// 暂时也就是只需要状态
+-			Data: resp.Status.String(),
+-		}, nil
++			Code: 5,
++			Msg:  "系统错误",
++		}, err
+ 	}
+-
++	return ginx.Result{
++		Data: resp.GetStatus().String(),
++	}, nil
+ }
+ 
+ type RewardArticleReq struct {
+diff --git a/webook/internal/web/user.go b/webook/internal/web/user.go
+index d746ab3..eb8dc39 100644
+--- a/webook/internal/web/user.go
++++ b/webook/internal/web/user.go
+@@ -1,4 +1,4 @@
+-﻿package web
++package web
+ 
+ import (
+ 	"errors"
+@@ -10,7 +10,6 @@ import (
+ 	regexp "github.com/dlclark/regexp2"
+ 	"github.com/gin-contrib/sessions"
+ 	"github.com/gin-gonic/gin"
+-	"github.com/golang-jwt/jwt/v5"
+ 	"github.com/redis/go-redis/v9"
+ 	"go.opentelemetry.io/otel/trace"
+ 	"go.uber.org/zap"
+@@ -261,38 +260,28 @@ func (u *UserHandler) LogoutJWT(ctx *gin.Context) {
+ 	})
+ }
+ 
+-// RefreshToken 可以同时刷新长短 token，用 redis 来记录是否有效，即 refresh_token 是一次性的
+-// 参考登录校验部分，比较 User-Agent 来增强安全性
++// RefreshToken 校验 refresh_token、比对 User-Agent 并作废旧 ssid，一次性轮换签发新的长短 Token。
+ func (u *UserHandler) RefreshToken(ctx *gin.Context) {
+-	ctx.Request.Context()
+-	// 只有这个接口，拿出来的才是 refresh_token，其它地方都是 access token
+ 	refreshToken := u.ExtractToken(ctx)
+-	var rc ijwt.RefreshClaims
+-	token, err := jwt.ParseWithClaims(refreshToken, &rc, func(token *jwt.Token) (interface{}, error) {
+-		return ijwt.RtKey, nil
+-	})
+-	if err != nil || !token.Valid {
+-		zap.L().Error("系统异常", zap.Error(err))
++	rc, err := u.ParseRefreshToken(refreshToken)
++	if err != nil || rc.Uid == 0 {
+ 		ctx.AbortWithStatus(http.StatusUnauthorized)
+ 		return
+ 	}
+-	err = u.CheckSession(ctx, rc.Ssid)
+-	if err != nil {
+-		// 信息量不足
+-		zap.L().Error("系统异常", zap.Error(err))
+-		// 要么 redis 有问题，要么已经退出登录
++	if rc.UserAgent != "" && rc.UserAgent != ctx.Request.UserAgent() {
++		zap.L().Warn("refresh_token User-Agent 不一致", zap.Int64("uid", rc.Uid))
+ 		ctx.AbortWithStatus(http.StatusUnauthorized)
+ 		return
+ 	}
+-	// 搞个新的 access_token
+-	err = u.SetJWTToken(ctx, rc.Uid, rc.Ssid)
+-	if err != nil {
++	if err = u.CheckSession(ctx, rc.Ssid); err != nil {
+ 		ctx.AbortWithStatus(http.StatusUnauthorized)
+-		zap.L().Error("系统异常", zap.Error(err))
+-		// 正常来说，msg 的部分就应该包含足够的定位信息
+-		zap.L().Error("ijoihpidf 设置 JWT token 出现异常",
++		return
++	}
++	if err = u.RotateTokens(ctx, rc.Uid, rc.Ssid); err != nil {
++		zap.L().Error("轮换 JWT token 异常",
+ 			zap.Error(err),
+ 			zap.String("method", "UserHandler:RefreshToken"))
++		ctx.AbortWithStatus(http.StatusUnauthorized)
+ 		return
+ 	}
+ 	ctx.JSON(http.StatusOK, Result{
+@@ -317,13 +306,7 @@ func (u *UserHandler) LoginSMS(ctx *gin.Context) {
+ 			Code: 5,
+ 			Msg:  "系统错误",
+ 		})
+-		zap.L().Error("校验验证码出错", zap.Error(err),
+-			// 不能这样打，因为手机号码是敏感数据，你不能达到日志里面
+-			// 打印加密后的串
+-			// 脱敏，152****1234
+-			zap.String("手机号码", req.Phone))
+-		// 最多最多就这样
+-		zap.L().Debug("", zap.String("手机号码", req.Phone))
++		zap.L().Error("校验验证码出错", zap.Error(err))
+ 		return
+ 	}
+ 	if !ok {
+diff --git a/webook/ioc/db.go b/webook/ioc/db.go
+index eed65ad..4f296e2 100644
+--- a/webook/ioc/db.go
++++ b/webook/ioc/db.go
+@@ -1,4 +1,4 @@
+-﻿package ioc
++package ioc
+ 
+ import (
+ 	"fmt"
+@@ -33,10 +33,10 @@ func InitDb(l logger.LoggerV1) *gorm.DB {
+ 			// 正常50ms，100ms都可以
+ 			// SQL 查询必然要求命中索引，最好就是走一次磁盘IO
+ 			// 一次磁盘IO 10ms左右
+-			SlowThreshold:             time.Millisecond * 10,
++			SlowThreshold:             200 * time.Millisecond,
+ 			IgnoreRecordNotFoundError: true,
+ 			ParameterizedQueries:      true,
+-			LogLevel:                  glogger.Info,
++			LogLevel:                  glogger.Warn,
+ 		}),
+ 	})
+ 	if err != nil {
+diff --git a/webook/ioc/intr.go b/webook/ioc/intr.go
+index 6828cac..a0eeef9 100644
+--- a/webook/ioc/intr.go
++++ b/webook/ioc/intr.go
+@@ -1,9 +1,10 @@
+-﻿package ioc
++package ioc
+ 
+ import (
+ 	commentv1 "github.com/webook-project/webook/webook/api/proto/gen/comment/v1"
+ 	followv1 "github.com/webook-project/webook/webook/api/proto/gen/follow/v1"
+ 	intrv1 "github.com/webook-project/webook/webook/api/proto/gen/intr/v1"
++	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
+ 	searchv1 "github.com/webook-project/webook/webook/api/proto/gen/search/v1"
+ 	"github.com/spf13/viper"
+ 	clientv3 "go.etcd.io/etcd/client/v3"
+@@ -113,3 +114,28 @@ func InitSearchGRPCClient(etcdClient *clientv3.Client) searchv1.SearchServiceCli
+ 	}
+ 	return searchv1.NewSearchServiceClient(cc)
+ }
++
++// InitRewardGRPCClient 通过 etcd 发现 reward 微服务并创建 gRPC 客户端
++func InitRewardGRPCClient(etcdClient *clientv3.Client) rewardv1.RewardServiceClient {
++	type Config struct {
++		Secure bool
++		Name   string
++	}
++	var cfg Config
++	err := viper.UnmarshalKey("grpc.client.reward", &cfg)
++	if err != nil {
++		panic(err)
++	}
++	if cfg.Name == "" {
++		cfg.Name = "reward"
++	}
++	bd, err := resolver.NewBuilder(etcdClient)
++	if err != nil {
++		panic(err)
++	}
++	cc, err := grpc.NewClient("etcd:///service/"+cfg.Name, grpcClientOpts(bd, cfg.Secure)...)
++	if err != nil {
++		panic(err)
++	}
++	return rewardv1.NewRewardServiceClient(cc)
++}
+diff --git a/webook/ioc/log.go b/webook/ioc/log.go
+index ba7667d..f3205dd 100644
+--- a/webook/ioc/log.go
++++ b/webook/ioc/log.go
+@@ -1,12 +1,25 @@
+-﻿package ioc
++package ioc
+ 
+ import (
++	"os"
++	"strings"
++
++	"github.com/spf13/viper"
+ 	"github.com/webook-project/webook/webook/pkg/logger"
+ 	"go.uber.org/zap"
+ )
+ 
+ func InitLogger() logger.LoggerV1 {
+-	l, err := zap.NewDevelopment()
++	var (
++		l   *zap.Logger
++		err error
++	)
++	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") ||
++		strings.EqualFold(strings.TrimSpace(os.Getenv("WEBOOK_ENV")), "prod") {
++		l, err = zap.NewProduction()
++	} else {
++		l, err = zap.NewDevelopment()
++	}
+ 	if err != nil {
+ 		panic(err)
+ 	}
+diff --git a/webook/ioc/web.go b/webook/ioc/web.go
+index c7aa105..c220ce2 100644
+--- a/webook/ioc/web.go
++++ b/webook/ioc/web.go
+@@ -1,21 +1,22 @@
+-﻿package ioc
++package ioc
+ 
+ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/gin-contrib/cors"
++	"github.com/gin-gonic/gin"
++	"github.com/prometheus/client_golang/prometheus"
++	"github.com/redis/go-redis/v9"
+ 	"github.com/spf13/viper"
+-
+ 	"github.com/webook-project/webook/webook/internal/web"
+ 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
+ 	"github.com/webook-project/webook/webook/internal/web/middleware"
+ 	"github.com/webook-project/webook/webook/pkg/ginx"
+ 	"github.com/webook-project/webook/webook/pkg/ginx/middlewares/metric"
++	ginlimit "github.com/webook-project/webook/webook/pkg/ginx/middlewares/ratelimit"
+ 	logger2 "github.com/webook-project/webook/webook/pkg/logger"
+-	"github.com/gin-contrib/cors"
+-	"github.com/gin-gonic/gin"
+-	"github.com/prometheus/client_golang/prometheus"
+-	"github.com/redis/go-redis/v9"
++	"github.com/webook-project/webook/webook/pkg/ratelimit"
+ 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
+ )
+ 
+@@ -23,6 +24,9 @@ func InitWebServer(mdls []gin.HandlerFunc, userHdl *web.UserHandler,
+ 	oauth2WechatHandler *web.OAuth2WechatHandler, articleHdl *web.ArticleHandler,
+ 	commentHdl *web.CommentHandler, searchHdl *web.SearchHandler,
+ 	aiNewsHdl *web.AiNewsDigestHandler) *gin.Engine {
++	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") {
++		gin.SetMode(gin.ReleaseMode)
++	}
+ 	server := gin.Default()
+ 	server.Use(mdls...)
+ 	userHdl.RegisterRoutes(server)
+@@ -37,7 +41,10 @@ func InitWebServer(mdls []gin.HandlerFunc, userHdl *web.UserHandler,
+ 		aiNewsHdl.RegisterRoutes(server)
+ 	}
+ 	oauth2WechatHandler.RegisterRoutes(server)
+-	(&web.ObservabilityHandler{}).RegisterRoutes(server)
++	// 仅在显式开启调试指标端点时注册 /test/metric（避免线上暴露随机 Sleep 接口）
++	if viper.GetBool("web.enable_debug_routes") {
++		(&web.ObservabilityHandler{}).RegisterRoutes(server)
++	}
+ 	return server
+ }
+ 
+@@ -45,21 +52,14 @@ func InitMiddlewares(redisClient redis.Cmdable,
+ 	l logger2.LoggerV1,
+ 	jwtHdl ijwt.Handler) []gin.HandlerFunc {
+ 	ginx.L = l
+-	//bd := logger.NewBuilder(func(ctx context.Context, al *logger.AccessLog) {
+-	//	l.Debug("访问日志", logger2.Field{Key: "al", Value: al})
+-	//}).AllowReqBody(true).AllowRespBody()
+-	//viper.OnConfigChange(func(e fsnotify.Event) {
+-	//	ok := viper.GetBool("web.logreq")
+-	//	bd.AllowReqBody(ok)
+-	//
+-	//})
+ 	ginx.InitCounter(prometheus.CounterOpts{
+ 		Namespace: "mygo",
+ 		Subsystem: "webook",
+ 		Name:      "http_biz_code",
+ 		Help:      "HTTP 业务错误码",
+ 	})
+-	return []gin.HandlerFunc{
++
++	mdls := []gin.HandlerFunc{
+ 		corsHdl(),
+ 		(&metric.MiddlewareBuilder{
+ 			Namespace:  "mygo",
+@@ -68,35 +68,68 @@ func InitMiddlewares(redisClient redis.Cmdable,
+ 			Help:       "统计 GIN 的 HTTP 接口",
+ 			InstanceID: "my-instance-1",
+ 		}).Build(),
+-		//bd.Build(),
+ 		otelgin.Middleware("webook"),
+-		middleware.NewLoginJWTMiddlewareBuilder(jwtHdl).
+-			IgnorePaths("/users/signup").
+-			IgnorePaths("/users/register/code/send").
+-			IgnorePaths("/users/register/code/verify").
+-			IgnorePaths("/users/register/complete").
+-			IgnorePaths("/users/refresh_token").
+-			IgnorePaths("/users/login_sms/code/send").
+-			IgnorePaths("/users/login_sms").
+-			IgnorePaths("/users/login_email/code/send").
+-			IgnorePaths("/users/login_email").
+-			IgnorePaths("/oauth2/wechat/authurl").
+-			IgnorePaths("/users/login").
+-			IgnorePaths("/oauth2/wechat/callback").
+-			IgnorePaths("/test/metric").
+-			IgnorePaths("/hello").
+-			IgnorePaths("/digest/ai-news").
+-			Build(),
+-		//ratelimit.NewBuilder(redisClient, time.Second, 100).Build(),
+ 	}
++
++	// 分级滑动窗口限流（默认开启，兼容 k6 高并发压测并重点保护验证码与 AI 审核接口）
++	viper.SetDefault("web.ratelimit.enable", true)
++	if redisClient != nil && viper.GetBool("web.ratelimit.enable") {
++		globalRPS := viper.GetInt("web.ratelimit.global_rps")
++		if globalRPS <= 0 {
++			globalRPS = 300
++		}
++		codePerMin := viper.GetInt("web.ratelimit.code_per_minute")
++		if codePerMin <= 0 {
++			codePerMin = 5
++		}
++		publishPerMin := viper.GetInt("web.ratelimit.publish_per_minute")
++		if publishPerMin <= 0 {
++			publishPerMin = 15
++		}
++
++		globalLimiter := ratelimit.NewRedisSlideWindowLimiter(redisClient, time.Second, globalRPS)
++		codeLimiter := ratelimit.NewRedisSlideWindowLimiter(redisClient, time.Minute, codePerMin)
++		publishLimiter := ratelimit.NewRedisSlideWindowLimiter(redisClient, time.Minute, publishPerMin)
++
++		mdls = append(mdls,
++			ginlimit.NewBuilder(globalLimiter).Prefix("rl:ip:global").Build(),
++			ginlimit.NewBuilder(codeLimiter).Prefix("rl:ip:code").OnlyPaths(
++				"/users/register/code/send",
++				"/users/login_sms/code/send",
++				"/users/login_email/code/send",
++			).Build(),
++			ginlimit.NewBuilder(publishLimiter).Prefix("rl:ip:publish").OnlyPaths(
++				"/articles/publish",
++			).Build(),
++		)
++	}
++
++	jwtBuilder := middleware.NewLoginJWTMiddlewareBuilder(jwtHdl).
++		IgnorePaths("/users/signup").
++		IgnorePaths("/users/register/code/send").
++		IgnorePaths("/users/register/code/verify").
++		IgnorePaths("/users/register/complete").
++		IgnorePaths("/users/refresh_token").
++		IgnorePaths("/users/login_sms/code/send").
++		IgnorePaths("/users/login_sms").
++		IgnorePaths("/users/login_email/code/send").
++		IgnorePaths("/users/login_email").
++		IgnorePaths("/oauth2/wechat/authurl").
++		IgnorePaths("/users/login").
++		IgnorePaths("/oauth2/wechat/callback").
++		IgnorePaths("/hello").
++		IgnorePaths("/digest/ai-news")
++	if viper.GetBool("web.enable_debug_routes") {
++		jwtBuilder.IgnorePaths("/test/metric")
++	}
++	mdls = append(mdls, jwtBuilder.Build())
++	return mdls
+ }
+ 
+ func corsHdl() gin.HandlerFunc {
+-	// 与前端实际地址一致（含协议、主机、端口），否则浏览器 OPTIONS 预检会得到 403。
+-	// gin-contrib/cors：AllowOrigins 中含且仅含一个 * 时须 AllowWildcard=true，例如 http://1.2.3.4:* 表示该 IP 任意端口。
+ 	origins := viper.GetStringSlice("web.cors_allow_origins")
+ 	if len(origins) == 0 {
+-		origins = []string{"http://localhost:3000", "http://127.0.0.1:3000"}
++		origins = []string{"http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3100", "http://127.0.0.1:3100"}
+ 	}
+ 	allowWildcard := viper.GetBool("web.cors_allow_wildcard")
+ 	if !allowWildcard {
+@@ -108,31 +141,17 @@ func corsHdl() gin.HandlerFunc {
+ 		}
+ 	}
+ 	return cors.New(cors.Config{
+-		AllowOrigins:  origins,
+-		AllowWildcard: allowWildcard,
+-		// gin 对 http://host:* 的通配只匹配带 ":端口" 的 Origin；前端在 80 时 Origin 为 http://host（无端口），需补一层判断
++		AllowOrigins:    origins,
++		AllowWildcard:   allowWildcard,
+ 		AllowOriginFunc: corsAllowOriginFuncImplicitPort(origins),
+-
+-		// 2. 允许的方法
+-		AllowMethods: []string{"POST", "GET", "OPTIONS", "PUT", "DELETE"},
+-
+-		// 3. 允许的头部：补充 Authorization 用于鉴权
+-		AllowHeaders: []string{"Content-Type", "AccessToken", "X-CSRF-Token", "Authorization", "Token"},
+-
+-		// 4. 暴露的头部：让前端 axios 能读到这两个 token
+-		ExposeHeaders: []string{"x-jwt-token", "x-refresh-token"},
+-
+-		// 5. 允许携带凭证(cookie等)（对应前端的 withCredentials: true）
++		AllowMethods:    []string{"POST", "GET", "OPTIONS", "PUT", "DELETE"},
++		AllowHeaders:    []string{"Content-Type", "AccessToken", "X-CSRF-Token", "Authorization", "Token"},
++		ExposeHeaders:   []string{"x-jwt-token", "x-refresh-token"},
+ 		AllowCredentials: true,
+-
+-		// 预检请求的缓存时间
+-		MaxAge: 12 * time.Hour,
++		MaxAge:          12 * time.Hour,
+ 	})
+ }
+ 
+-// corsAllowOriginFuncImplicitPort 在 gin-contrib/cors 内置校验之后调用：
+-// - 「http(s)://host:*」同时允许无端口 Origin（默认 80/443 时浏览器常省略端口）；
+-// - 配置里写死的「http(s)://host:80」或「:443」也与无端口 Origin 等价。
+ func corsAllowOriginFuncImplicitPort(origins []string) func(origin string) bool {
+ 	return func(origin string) bool {
+ 		o := strings.ToLower(strings.TrimSpace(origin))
+diff --git a/webook/k8s-mysql-pvc.yaml b/webook/k8s-mysql-pvc.yaml
+index 146d94d..52cb9bc 100644
+--- a/webook/k8s-mysql-pvc.yaml
++++ b/webook/k8s-mysql-pvc.yaml
+@@ -5,7 +5,8 @@ metadata:
+ spec:
+   accessModes:
+     - ReadWriteOnce
+-  storageClassName: hostpath   # 用你集群里这个
++  # 与 k8s-mysql-pv.yaml 保持一致，避免 PVC 长期处于 Pending
++  storageClassName: manual
+   resources:
+     requests:
+       storage: 1Gi
+diff --git a/webook/k8s-webook-service.yaml b/webook/k8s-webook-service.yaml
+index aef27c6..68cbd74 100644
+--- a/webook/k8s-webook-service.yaml
++++ b/webook/k8s-webook-service.yaml
+@@ -1,50 +1,52 @@
+ apiVersion: v1
+ kind: Service
+ metadata:
+-#  代表这是我们的 webook 本体
+   name: webook
+-#  规格说明，也即是详细说明这个服务是一个怎样的服务
+ spec:
+-#  你如果想要外部直接访问，就用这个
+-#  type: LoadBalancer
+-#  如果你想通过 Nginx 来访问，就用这个
+   type: ClusterIP
+   selector:
+-    app:  webook
++    app: webook
+   ports:
+-    # 这个名字你们随意的
+     - name: http
+-#      这边因为我本机上启用了很多东西，所以避免端口冲突
+-#      你自己就优先用 80
+-#      port: 88
+-#      在使用 nginx 的时候，我切换到了这个端口
+       port: 80
+       protocol: TCP
+       targetPort: 8080
++    - name: metrics
++      port: 8081
++      protocol: TCP
++      targetPort: 8081
+ ---
+-# 如何解释这一份配置，或者说怎么处理这一份配置
+ apiVersion: apps/v1
+-# 声明我这里配置的是 Deployment
+ kind: Deployment
+ metadata:
+-#  也叫做 webook，但这是一个 Deployment
+   name: webook
+ spec:
+   replicas: 3
+   selector:
+     matchLabels:
+-      app:  webook
++      app: webook
+   template:
+     metadata:
+       labels:
+-        #        因为上面 selector 里面我们找的是这个 label
+         app: webook
+-    #        pod 的具体规格说明
+     spec:
+-      #      pod 里面运行的 container
+       containers:
+         - name: webook
+           image: webook/webook:v0.0.1
+           ports:
+-            #           在我们的 main 函数里面我写死了 8080，所以这里也要写 8080
+-            - containerPort: 8081
+\ No newline at end of file
++            - name: http
++              containerPort: 8080
++            - name: metrics
++              containerPort: 8081
++          readinessProbe:
++            httpGet:
++              path: /hello
++              port: 8080
++            initialDelaySeconds: 5
++            periodSeconds: 10
++          livenessProbe:
++            httpGet:
++              path: /hello
++              port: 8080
++            initialDelaySeconds: 15
++            periodSeconds: 20
+diff --git a/webook/main.go b/webook/main.go
+index 16a47b8..94cfe02 100644
+--- a/webook/main.go
++++ b/webook/main.go
+@@ -1,185 +1,122 @@
+-﻿package main
++package main
+ 
+ import (
+-	"bytes"
+ 	"context"
+-	"fmt"
++	"errors"
+ 	"net/http"
++	"os"
++	"os/signal"
++	"strings"
++	"syscall"
+ 	"time"
+ 
+-	"github.com/webook-project/webook/webook/ioc"
+ 	"github.com/fsnotify/fsnotify"
+ 	"github.com/gin-gonic/gin"
+ 	"github.com/prometheus/client_golang/prometheus/promhttp"
+ 	"github.com/spf13/pflag"
+ 	"github.com/spf13/viper"
++	"github.com/webook-project/webook/webook/ioc"
+ 	"go.uber.org/zap"
+ )
+ 
+ func main() {
+-	//db := initDB()
+-	//rdb := initRedis()
+-	//u := initUser(db, rdb)
+-	//server := initWebServer()
+-	//
+-	//u.RegisterRoutes(server)
+-	// Run the application
+-	//server := gin.Default()
+-	initViperV1()
++	initViper()
+ 	initLogger()
+-	closeFunc := ioc.InitOTEL()
++	closeOTEL := ioc.InitOTEL()
++	metricsSrv := initPrometheus()
+ 
+-	initPrometheus()
+-	keys := viper.AllKeys()
+-	println("keys:", keys)
+-	//settings := viper.AllSettings()
+-	//fmt.Println("settings:", settings)
+ 	app := InitWebServer()
+ 	for _, c := range app.consumers {
+-		err := c.Start()
+-		if err != nil {
++		if err := c.Start(); err != nil {
+ 			panic(err)
+ 		}
+ 	}
+-
+ 	app.cron.Start()
+ 
+-	server := app.web
+-	server.GET("/hello", func(ctx *gin.Context) {
++	app.web.GET("/hello", func(ctx *gin.Context) {
+ 		ctx.String(http.StatusOK, "hello world")
+ 	})
+-	server.Run(":8080")
+-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+-	defer cancel()
+-	closeFunc(ctx)
+-	ctx = app.cron.Stop()
+-	// 可以考虑超时强制退出,防止有些任务执行时间过长
+-	tm := time.NewTimer(time.Minute * 10)
+-	select {
+-	case <-tm.C:
+-	case <-ctx.Done():
+-	}
+-}
+ 
+-func initLogger() {
+-	logger, err := zap.NewDevelopment()
+-	if err != nil {
+-		panic(err)
++	httpAddr := strings.TrimSpace(viper.GetString("web.addr"))
++	if httpAddr == "" {
++		httpAddr = ":8080"
+ 	}
+-	zap.ReplaceGlobals(logger)
+-	zap.L().Info("hello")
+-}
+-
+-func initViper() {
+-	viper.SetDefault("db.dsn",
+-		"root:root@tcp(localhost:3306)/mysql")
+-	// 读取的文件名字叫做 dev
+-	viper.SetConfigName("dev")
+-	// 读取的类型是 yaml 文件
+-	viper.SetConfigType("yaml")
+-	// 在当前目录的 config 子目录下
+-	viper.AddConfigPath("config")
+-	err := viper.ReadInConfig()
+-	if err != nil {
+-		panic(err)
++	httpSrv := &http.Server{
++		Addr:              httpAddr,
++		Handler:           app.web,
++		ReadHeaderTimeout: 10 * time.Second,
+ 	}
+-}
+ 
+-func initViperV1() {
+-	cfile := pflag.String("config",
+-		"config/dev.yaml", "配置文件路径")
+-	pflag.Parse()
+-	// 直接指定文件路径
+-	viper.SetConfigFile(*cfile)
+-	// 实时监听配置变更
+-	viper.WatchConfig()
+-	viper.OnConfigChange(func(e fsnotify.Event) {
+-		fmt.Println("config file changed:", e.Name, e.Op)
+-		fmt.Println(viper.GetString("db.dsn"))
+-	})
+-	err := viper.ReadInConfig()
+-	if err != nil {
+-		panic(err)
+-	}
+-}
++	go func() {
++		zap.L().Info("webook HTTP gateway listening", zap.String("addr", httpAddr))
++		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
++			zap.L().Fatal("HTTP server exited unexpectedly", zap.Error(err))
++		}
++	}()
+ 
+-func initViperReader() {
+-	cfg := `
+-db:
+-  dsn: "root:root@tcp(localhost:13316)/webook"
++	quit := make(chan os.Signal, 1)
++	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
++	<-quit
++	zap.L().Info("shutting down webook gateway...")
+ 
+-redis:
+-  addr: "localhost:6379"
+-`
+-	// 读取的类型是 yaml 文件
+-	viper.SetConfigType("yaml")
+-	err := viper.ReadConfig(bytes.NewReader([]byte(cfg)))
+-	if err != nil {
+-		panic(err)
++	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
++	defer cancel()
++
++	_ = httpSrv.Shutdown(shutdownCtx)
++	if metricsSrv != nil {
++		_ = metricsSrv.Shutdown(shutdownCtx)
++	}
++	closeOTEL(shutdownCtx)
++
++	cronCtx := app.cron.Stop()
++	select {
++	case <-cronCtx.Done():
++	case <-time.After(30 * time.Second):
+ 	}
+ }
+ 
+-func initViperV2() {
+-	cfile := pflag.String("config",
+-		"config/config.yaml", "配置文件路径")
+-	pflag.Parse()
+-	// 直接指定文件路径
+-	viper.SetConfigFile(*cfile)
+-	err := viper.ReadInConfig()
++func initLogger() {
++	var (
++		logger *zap.Logger
++		err    error
++	)
++	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") ||
++		strings.EqualFold(strings.TrimSpace(os.Getenv("WEBOOK_ENV")), "prod") {
++		logger, err = zap.NewProduction()
++	} else {
++		logger, err = zap.NewDevelopment()
++	}
+ 	if err != nil {
+ 		panic(err)
+ 	}
++	zap.ReplaceGlobals(logger)
+ }
+ 
+-func initViperV2Watch() {
+-	cfile := pflag.String("config",
+-		"config/config.yaml", "配置文件路径")
++func initViper() {
++	cfile := pflag.String("config", "config/dev.yaml", "配置文件路径")
+ 	pflag.Parse()
+-	// 直接指定文件路径
+ 	viper.SetConfigFile(*cfile)
+ 	viper.WatchConfig()
+-	viper.OnConfigChange(func(in fsnotify.Event) {
+-		fmt.Println(in.Name, in.Op)
++	viper.OnConfigChange(func(e fsnotify.Event) {
++		zap.L().Info("config file changed", zap.String("file", e.Name), zap.String("op", e.Op.String()))
+ 	})
+-	err := viper.ReadInConfig()
+-	if err != nil {
++	if err := viper.ReadInConfig(); err != nil {
+ 		panic(err)
+ 	}
+ }
+ 
+-func initViperV3Remote() {
+-	err := viper.AddRemoteProvider("etcd3",
+-		"http://127.0.0.1:12379", "/webook")
+-	if err != nil {
+-		panic(err)
+-	}
+-	viper.SetConfigType("yaml")
+-	err = viper.ReadRemoteConfig()
+-	if err != nil {
+-		panic(err)
++func initPrometheus() *http.Server {
++	mux := http.NewServeMux()
++	mux.Handle("/metrics", promhttp.Handler())
++	srv := &http.Server{
++		Addr:              ":8081",
++		Handler:           mux,
++		ReadHeaderTimeout: 5 * time.Second,
+ 	}
+-	viper.OnConfigChange(func(in fsnotify.Event) {
+-		fmt.Println(in.Name, in.Op)
+-	})
+-	err = viper.ReadRemoteConfig()
+-	if err != nil {
+-		panic(err)
+-	}
+-	//go func() {
+-	//	for {
+-	//		err = viper.WatchRemoteConfig()
+-	//		if err != nil {
+-	//			fmt.Println(err)
+-	//			return
+-	//		}
+-	//		time.Sleep(time.Second) // 睡个一秒钟
+-	//	}
+-	//}()
+-}
+-
+-func initPrometheus() {
+ 	go func() {
+-		http.Handle("/metrics", promhttp.Handler())
+-		http.ListenAndServe(":8081", nil)
++		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
++			zap.L().Error("prometheus metrics server failed", zap.Error(err))
++		}
+ 	}()
++	return srv
+ }
+diff --git a/webook/payment/config/dev.yaml b/webook/payment/config/dev.yaml
+index 513946a..dcd0d46 100644
+--- a/webook/payment/config/dev.yaml
++++ b/webook/payment/config/dev.yaml
+@@ -14,6 +14,7 @@ etcd:
+ 
+ grpc:
+   server:
+-    port: 8098
++    # 避免与 comment 服务 (8098) 端口冲突
++    port: 8101
+     etcdAddr: "localhost:12379"
+     etcdTTL: 60
+diff --git a/webook/pkg/ginx/middlewares/metric/prometheus.go b/webook/pkg/ginx/middlewares/metric/prometheus.go
+index d640c47..6a9222b 100644
+--- a/webook/pkg/ginx/middlewares/metric/prometheus.go
++++ b/webook/pkg/ginx/middlewares/metric/prometheus.go
+@@ -17,12 +17,8 @@ type MiddlewareBuilder struct {
+ }
+ 
+ func (m *MiddlewareBuilder) Build() gin.HandlerFunc {
+-	// pattern 是指命中路由
+-	// status 是指http的status
+-	// 尽量不要用 path ，会有BUG，detail/:id，这种每一个id 是一个summary 会顶爆服务器
+ 	labels := []string{"method", "pattern", "status"}
+ 	summary := prometheus.NewSummaryVec(prometheus.SummaryOpts{
+-		// Namespace,Subsystem,Name不能有连字符 - 必须是 _
+ 		Namespace: m.Namespace,
+ 		Subsystem: m.Subsystem,
+ 		Name:      m.Name + "_resp_time",
+@@ -37,9 +33,9 @@ func (m *MiddlewareBuilder) Build() gin.HandlerFunc {
+ 			0.999: 0.0001,
+ 		},
+ 	}, labels)
+-	prometheus.MustRegister(summary)
++	_ = prometheus.Register(summary)
++
+ 	gauge := prometheus.NewGauge(prometheus.GaugeOpts{
+-		// Namespace,Subsystem,Name不能有连字符 - 必须是 _
+ 		Namespace: m.Namespace,
+ 		Subsystem: m.Subsystem,
+ 		Name:      m.Name + "_active_req",
+@@ -48,16 +44,15 @@ func (m *MiddlewareBuilder) Build() gin.HandlerFunc {
+ 			"instance_id": m.InstanceID,
+ 		},
+ 	})
++	_ = prometheus.Register(gauge)
++
+ 	return func(ctx *gin.Context) {
+ 		start := time.Now()
+-		// 最终执行到业务里面
+-		ctx.Next()
+ 		gauge.Inc()
+ 		defer func() {
+ 			duration := time.Since(start)
+ 			gauge.Dec()
+ 			pattern := ctx.FullPath()
+-			// 404
+ 			if pattern == "" {
+ 				pattern = "unknown"
+ 			}
+@@ -65,7 +60,7 @@ func (m *MiddlewareBuilder) Build() gin.HandlerFunc {
+ 				ctx.Request.Method,
+ 				pattern,
+ 				strconv.Itoa(ctx.Writer.Status()),
+-			).Observe(float64(duration.Seconds()))
++			).Observe(duration.Seconds())
+ 		}()
+ 		ctx.Next()
+ 	}
+diff --git a/webook/pkg/ginx/middlewares/ratelimit/builder.go b/webook/pkg/ginx/middlewares/ratelimit/builder.go
+index 0b5ce34..2e6a64b 100644
+--- a/webook/pkg/ginx/middlewares/ratelimit/builder.go
++++ b/webook/pkg/ginx/middlewares/ratelimit/builder.go
+@@ -1,18 +1,18 @@
+-﻿package ratelimit
++package ratelimit
+ 
+ import (
+-	_ "embed"
+ 	"fmt"
+-	"log"
+ 	"net/http"
+ 
+-	"github.com/webook-project/webook/webook/pkg/ratelimit"
+ 	"github.com/gin-gonic/gin"
++	"github.com/webook-project/webook/webook/pkg/ratelimit"
++	"go.uber.org/zap"
+ )
+ 
+ type Builder struct {
+-	prefix  string
+-	limiter ratelimit.Limiter
++	prefix     string
++	limiter    ratelimit.Limiter
++	matchPaths map[string]struct{}
+ }
+ 
+ func NewBuilder(limiter ratelimit.Limiter) *Builder {
+@@ -27,19 +27,41 @@ func (b *Builder) Prefix(prefix string) *Builder {
+ 	return b
+ }
+ 
++// OnlyPaths 仅对指定路径启用该限流器（例如短信/邮箱验证码或 AI 审核接口）；未配置时对全部非 OPTIONS 请求生效。
++func (b *Builder) OnlyPaths(paths ...string) *Builder {
++	if b.matchPaths == nil {
++		b.matchPaths = make(map[string]struct{}, len(paths))
++	}
++	for _, p := range paths {
++		b.matchPaths[p] = struct{}{}
++	}
++	return b
++}
++
+ func (b *Builder) Build() gin.HandlerFunc {
+ 	return func(ctx *gin.Context) {
++		if ctx.Request.Method == http.MethodOptions || b.limiter == nil {
++			ctx.Next()
++			return
++		}
++		if len(b.matchPaths) > 0 {
++			if _, ok := b.matchPaths[ctx.Request.URL.Path]; !ok {
++				ctx.Next()
++				return
++			}
++		}
+ 		limited, err := b.limit(ctx)
+ 		if err != nil {
+-			log.Println(err)
+-			// 这一步很有意思，就是如果这边出错了
+-			// 要怎么办？
+-			ctx.AbortWithStatus(http.StatusInternalServerError)
++			// Redis 瞬时抖动降级放行并记录告警日志，避免单点故障阻断全部正常流量
++			zap.L().Error("限流器检查异常，已降级放行", zap.Error(err), zap.String("prefix", b.prefix))
++			ctx.Next()
+ 			return
+ 		}
+ 		if limited {
+-			log.Println(err)
+-			ctx.AbortWithStatus(http.StatusTooManyRequests)
++			ctx.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
++				"code": 4,
++				"msg":  "请求过于频繁，请稍后再试",
++			})
+ 			return
+ 		}
+ 		ctx.Next()
+@@ -48,5 +70,5 @@ func (b *Builder) Build() gin.HandlerFunc {
+ 
+ func (b *Builder) limit(ctx *gin.Context) (bool, error) {
+ 	key := fmt.Sprintf("%s:%s", b.prefix, ctx.ClientIP())
+-	return b.limiter.Limited(ctx, key)
++	return b.limiter.Limit(ctx.Request.Context(), key)
+ }
+diff --git a/webook/pkg/ginx/wrapper.go b/webook/pkg/ginx/wrapper.go
+index 1899d43..7494345 100644
+--- a/webook/pkg/ginx/wrapper.go
++++ b/webook/pkg/ginx/wrapper.go
+@@ -1,4 +1,4 @@
+-﻿package ginx
++package ginx
+ 
+ import (
+ 	"net/http"
+@@ -18,7 +18,7 @@ func InitCounter(opt prometheus.CounterOpts) {
+ 	vector = prometheus.NewCounterVec(opt,
+ 		[]string{"code"})
+ 	// 可以考虑使用 code methed HTTP 命中路由
+-	prometheus.MustRegister(vector)
++	_ = prometheus.Register(vector)
+ }
+ 
+ func Wrap(fn func(ctx *gin.Context) (Result, error)) gin.HandlerFunc {
+diff --git a/webook/script/mysql/init.sql b/webook/script/mysql/init.sql
+index 5337239..3ae70aa 100644
+--- a/webook/script/mysql/init.sql
++++ b/webook/script/mysql/init.sql
+@@ -1 +1,14 @@
+-CREATE DATABASE IF NOT EXISTS webook DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+\ No newline at end of file
++-- 主服务及共享库
++CREATE DATABASE IF NOT EXISTS webook DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++
++-- 各独立微服务数据库（对应各子服务 config/dev.yaml）
++CREATE DATABASE IF NOT EXISTS webook_account DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++CREATE DATABASE IF NOT EXISTS webook_intr DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++CREATE DATABASE IF NOT EXISTS webook_payment DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++CREATE DATABASE IF NOT EXISTS webook_reward DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++CREATE DATABASE IF NOT EXISTS webook_article DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++
++-- 集成测试及默认兜底数据库
++CREATE DATABASE IF NOT EXISTS webook_comment DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++CREATE DATABASE IF NOT EXISTS webook_tag DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
++CREATE DATABASE IF NOT EXISTS webook_default DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+diff --git a/webook/start-all.sh b/webook/start-all.sh
+index 0935da1..f76c932 100644
+--- a/webook/start-all.sh
++++ b/webook/start-all.sh
+@@ -37,7 +37,7 @@ RUN_CMD="${RUN_CMD:-go run .}"
+ 
+ # 与各服务 config/dev.yaml（或 follow/config.yaml）中监听端口一致；不含 payment。
+ # stop 时按端口兜底杀进程，避免 go run 子进程与 pid 文件不一致导致「端口仍被占用」。
+-WEBOOK_SERVICE_PORTS="8080 8081 8076 8082 8090 8096 8097 8098 8099 8100 50052"
++WEBOOK_SERVICE_PORTS="8080 8081 8070 8076 8082 8090 8096 8097 8098 8099 8100 8101 50052"
+ 
+ kill_listeners_on_webook_ports() {
+     local sig="$1"
+diff --git a/webook/wire.go b/webook/wire.go
+index ee862b4..3e50f14 100644
+--- a/webook/wire.go
++++ b/webook/wire.go
+@@ -1,4 +1,4 @@
+-﻿//go:build wireinject
++//go:build wireinject
+ 
+ package main
+ 
+@@ -55,6 +55,7 @@ func InitWebServer() *App {
+ 		ioc.InitFollowGRPCClient,
+ 		ioc.InitCommentGRPCClient,
+ 		ioc.InitSearchGRPCClient,
++		ioc.InitRewardGRPCClient,
+ 
+ 		ioc.InitJobs,
+ 		ioc.InitRankingJob,
+diff --git a/webook/wire_gen.go b/webook/wire_gen.go
+index 4c7c1c0..0445a7a 100644
+--- a/webook/wire_gen.go
++++ b/webook/wire_gen.go
+@@ -1,4 +1,4 @@
+-﻿// Code generated by Wire. DO NOT EDIT.
++// Code generated by Wire. DO NOT EDIT.
+ 
+ //go:generate go run -mod=mod github.com/google/wire/cmd/wire
+ //go:build !wireinject
+@@ -60,7 +60,8 @@ func InitWebServer() *App {
+ 	followServiceClient := ioc.InitFollowGRPCClient(clientv3Client)
+ 	commentServiceClient := ioc.InitCommentGRPCClient(clientv3Client)
+ 	searchServiceClient := ioc.InitSearchGRPCClient(clientv3Client)
+-	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, rankingRepository, followServiceClient)
++	rewardServiceClient := ioc.InitRewardGRPCClient(clientv3Client)
++	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, rankingRepository, followServiceClient, rewardServiceClient)
+ 	commentHandler := web.NewCommentHandler(commentServiceClient, userService)
+ 	searchHandler := web.NewSearchHandler(searchServiceClient)
+ 	aiNewsDigestHandler := web.NewAiNewsDigestHandler(db)
