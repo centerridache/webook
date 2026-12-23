@@ -2,11 +2,11 @@ package dao
 
 import (
 	"context"
+
 	"gorm.io/gorm"
 )
 
 type FeedPushEventDAO interface {
-	// CreatePushEvents 创建推送事件
 	CreatePushEvents(ctx context.Context, events []FeedPushEvent) error
 	GetPushEvents(ctx context.Context, uid int64, timestamp, limit int64) ([]FeedPushEvent, error)
 	GetPushEventsWithTyp(ctx context.Context, typ string, uid int64, timestamp, limit int64) ([]FeedPushEvent, error)
@@ -14,11 +14,10 @@ type FeedPushEventDAO interface {
 
 type FeedPushEvent struct {
 	Id      int64  `gorm:"primaryKey,autoIncrement"`
-	UID     int64  `gorm:"column:uid;type:int(11);not null;"`
-	Type    string `gorm:"column:type;type:varchar(255);comment:类型"`
+	UID     int64  `gorm:"column:uid;type:bigint;not null;index:idx_push_uid_ctime"`
+	Type    string `gorm:"column:type;type:varchar(64);comment:类型"`
 	Content string `gorm:"column:content;type:text;"`
-	// 发生时间
-	Ctime int64 `gorm:"column:ctime;comment:发生时间"`
+	Ctime   int64  `gorm:"column:ctime;index:idx_push_uid_ctime;comment:发生时间"`
 }
 
 type feedPushEventDAO struct {
@@ -44,6 +43,9 @@ func (f *feedPushEventDAO) GetPushEventsWithTyp(ctx context.Context, typ string,
 }
 
 func (f *feedPushEventDAO) CreatePushEvents(ctx context.Context, events []FeedPushEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
 	return f.db.WithContext(ctx).Create(events).Error
 }
 

@@ -105,6 +105,9 @@ go run ./webook/comment --config=webook/config/dev.yaml
 
 # 搜索服务（如有）
 go run ./webook/search --config=webook/config/dev.yaml
+
+# 动态流服务（关注流 & 互动动态）
+go run ./webook/feed --config=webook/feed/config/dev.yaml
 ```
 
 > 各子服务若使用自己的 `config/config.yaml`，以该服务目录下配置为准；可用 `--config` 指定路径。

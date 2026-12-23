@@ -44,6 +44,20 @@ func (g *GORMFollowRelationDAO) UpdateStatus(ctx context.Context, followee int64
 		}).Error
 }
 
+func (g *GORMFollowRelationDAO) FollowerRelationList(ctx context.Context,
+	followee, offset, limit int64) ([]FollowRelation, error) {
+	var res []FollowRelation
+	if limit <= 0 {
+		limit = 1000
+	}
+	err := g.db.WithContext(ctx).Select("follower, followee").
+		Where("followee = ? AND (status = ? OR status = ?)",
+			followee, FollowRelationStatusUnknown, FollowRelationStatusActive).
+		Offset(int(offset)).Limit(int(limit)).
+		Find(&res).Error
+	return res, err
+}
+
 func (g *GORMFollowRelationDAO) FollowRelationList(ctx context.Context,
 	follower, offset, limit int64) ([]FollowRelation, error) {
 	var res []FollowRelation

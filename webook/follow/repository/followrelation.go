@@ -1,4 +1,4 @@
-﻿package repository
+package repository
 
 import (
 	"context"
@@ -17,6 +17,8 @@ var ErrFollowRelationNotFound = errors.New("follow relation not found")
 type FollowRepository interface {
 	// GetFollowee 获取某人的关注列表
 	GetFollowee(ctx context.Context, follower, offset, limit int64) ([]domain.FollowRelation, error)
+	// GetFollower 获取某人的粉丝列表
+	GetFollower(ctx context.Context, followee, offset, limit int64) ([]domain.FollowRelation, error)
 	// FollowInfo 查看关注人的详情
 	FollowInfo(ctx context.Context, follower int64, followee int64) (domain.FollowRelation, error)
 	// AddFollowRelation 创建关注关系
@@ -71,6 +73,14 @@ func (d *CachedRelationRepository) InactiveFollowRelation(ctx context.Context, f
 			logger.Int64("followee", followee))
 	}
 	return nil
+}
+
+func (d *CachedRelationRepository) GetFollower(ctx context.Context, followee, offset, limit int64) ([]domain.FollowRelation, error) {
+	followerList, err := d.dao.FollowerRelationList(ctx, followee, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+	return d.genFollowRelationList(followerList), nil
 }
 
 func (d *CachedRelationRepository) GetFollowee(ctx context.Context, follower, offset, limit int64) ([]domain.FollowRelation, error) {

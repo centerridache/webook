@@ -1,0 +1,103 @@
+package feed
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+
+	"github.com/IBM/sarama"
+)
+
+const (
+	TopicArticleFeedEvent = "article_feed_event"
+	TopicGeneralFeedEvent = "feed_event"
+
+	EventTypeArticle = "article_event"
+	EventTypeLike    = "like_event"
+	EventTypeFollow  = "follow_event"
+)
+
+type ArticleFeedEvent struct {
+	Uid   int64  `json:"uid"`
+	Aid   int64  `json:"aid"`
+	Title string `json:"title,omitempty"`
+}
+
+type GeneralFeedEvent struct {
+	Type     string            `json:"type"`
+	Metadata map[string]string `json:"metadata"`
+}
+
+type Producer interface {
+	ProduceArticlePublished(ctx context.Context, uid, aid int64, title string) error
+	ProduceArticleLiked(ctx context.Context, liker, authorId, aid int64, title string) error
+	ProduceUserFollowed(ctx context.Context, follower, followee int64) error
+}
+
+type KafkaFeedProducer struct {
+	producer sarama.SyncProducer
+}
+
+func NewKafkaFeedProducer(pc sarama.SyncProducer) Producer {
+	return &KafkaFeedProducer{producer: pc}
+}
+
+func (k *KafkaFeedProducer) ProduceArticlePublished(ctx context.Context, uid, aid int64, title string) error {
+	if k.producer == nil || uid <= 0 || aid <= 0 {
+		return nil
+	}
+	data, err := json.Marshal(ArticleFeedEvent{
+		Uid:   uid,
+		Aid:   aid,
+		Title: title,
+	})
+	if err != nil {
+		return err
+	}
+	_, _, err = k.producer.SendMessage(&sarama.ProducerMessage{
+		Topic: TopicArticleFeedEvent,
+		Value: sarama.ByteEncoder(data),
+	})
+	return err
+}
+
+func (k *KafkaFeedProducer) ProduceArticleLiked(ctx context.Context, liker, authorId, aid int64, title string) error {
+	if k.producer == nil || liker <= 0 || authorId <= 0 || liker == authorId {
+		return nil
+	}
+	meta := map[string]string{
+		"liked": strconv.FormatInt(authorId, 10),
+		"liker": strconv.FormatInt(liker, 10),
+		"bizId": strconv.FormatInt(aid, 10),
+		"biz":   "article",
+	}
+	if title != "" {
+		meta["title"] = title
+	}
+	return k.sendGeneral(EventTypeLike, meta)
+}
+
+func (k *KafkaFeedProducer) ProduceUserFollowed(ctx context.Context, follower, followee int64) error {
+	if k.producer == nil || follower <= 0 || followee <= 0 || follower == followee {
+		return nil
+	}
+	return k.sendGeneral(EventTypeFollow, map[string]string{
+		"follower": strconv.FormatInt(follower, 10),
+		"followee": strconv.FormatInt(followee, 10),
+	})
+}
+
+func (k *KafkaFeedProducer) sendGeneral(typ string, meta map[string]string) error {
+	data, err := json.Marshal(GeneralFeedEvent{
+		Type:     typ,
+		Metadata: meta,
+	})
+	if err != nil {
+		return err
+	}
+	_, _, err = k.producer.SendMessage(&sarama.ProducerMessage{
+		Topic: TopicGeneralFeedEvent,
+		Value: sarama.ByteEncoder(data),
+	})
+	return err
+}

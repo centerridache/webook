@@ -2,6 +2,7 @@ package ioc
 
 import (
 	commentv1 "github.com/webook-project/webook/webook/api/proto/gen/comment/v1"
+	feedv1 "github.com/webook-project/webook/webook/api/proto/gen/feed/v1"
 	followv1 "github.com/webook-project/webook/webook/api/proto/gen/follow/v1"
 	intrv1 "github.com/webook-project/webook/webook/api/proto/gen/intr/v1"
 	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
@@ -138,4 +139,29 @@ func InitRewardGRPCClient(etcdClient *clientv3.Client) rewardv1.RewardServiceCli
 		panic(err)
 	}
 	return rewardv1.NewRewardServiceClient(cc)
+}
+
+// InitFeedGRPCClient 通过 etcd 发现 feed 微服务并创建 gRPC 客户端
+func InitFeedGRPCClient(etcdClient *clientv3.Client) feedv1.FeedSvcClient {
+	type Config struct {
+		Secure bool
+		Name   string
+	}
+	var cfg Config
+	err := viper.UnmarshalKey("grpc.client.feed", &cfg)
+	if err != nil {
+		panic(err)
+	}
+	if cfg.Name == "" {
+		cfg.Name = "feed"
+	}
+	bd, err := resolver.NewBuilder(etcdClient)
+	if err != nil {
+		panic(err)
+	}
+	cc, err := grpc.NewClient("etcd:///service/"+cfg.Name, grpcClientOpts(bd, cfg.Secure)...)
+	if err != nil {
+		panic(err)
+	}
+	return feedv1.NewFeedSvcClient(cc)
 }

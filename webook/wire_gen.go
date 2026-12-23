@@ -12,6 +12,7 @@ import (
 	dao2 "github.com/webook-project/webook/webook/interactive/repository/dao"
 	service2 "github.com/webook-project/webook/webook/interactive/service"
 	article3 "github.com/webook-project/webook/webook/internal/events/article"
+	feedevt "github.com/webook-project/webook/webook/internal/events/feed"
 	"github.com/webook-project/webook/webook/internal/repository"
 	article2 "github.com/webook-project/webook/webook/internal/repository/article"
 	"github.com/webook-project/webook/webook/internal/repository/cache"
@@ -61,11 +62,15 @@ func InitWebServer() *App {
 	commentServiceClient := ioc.InitCommentGRPCClient(clientv3Client)
 	searchServiceClient := ioc.InitSearchGRPCClient(clientv3Client)
 	rewardServiceClient := ioc.InitRewardGRPCClient(clientv3Client)
+	feedServiceClient := ioc.InitFeedGRPCClient(clientv3Client)
+	feedProducer := feedevt.NewKafkaFeedProducer(syncProducer)
 	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, rankingRepository, followServiceClient, rewardServiceClient)
+	articleHandler.SetFeedProducer(feedProducer)
 	commentHandler := web.NewCommentHandler(commentServiceClient, userService)
 	searchHandler := web.NewSearchHandler(searchServiceClient)
 	aiNewsDigestHandler := web.NewAiNewsDigestHandler(db)
-	engine := ioc.InitWebServer(v, userHandler, oAuth2WechatHandler, articleHandler, commentHandler, searchHandler, aiNewsDigestHandler)
+	feedHandler := web.NewFeedHandler(feedServiceClient, followServiceClient, articleService, userService, interactiveServiceClient, loggerV1)
+	engine := ioc.InitWebServer(v, userHandler, oAuth2WechatHandler, articleHandler, commentHandler, searchHandler, aiNewsDigestHandler, feedHandler)
 	v2 := ioc.NewConsumers()
 	rankingService := service.NewBatchRankingService(articleService, rankingRepository, interactiveServiceClient)
 	rlockClient := ioc.InitRLockClient(cmdable)

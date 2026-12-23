@@ -18,10 +18,19 @@ type ArticleSearchSyncEvent struct {
 	Content string `json:"content"`
 }
 
+const TopicArticleFeed = "article_feed_event"
+
+type ArticleFeedPublishEvent struct {
+	Uid   int64  `json:"uid"`
+	Aid   int64  `json:"aid"`
+	Title string `json:"title,omitempty"`
+}
+
 type Producer interface {
 	ProduceReadEvent(ctx context.Context, evt ReadEvent) error
 	ProduceReadEventV1(ctx context.Context, v1 ReadEventV1) error
 	ProduceArticleSearchSyncEvent(ctx context.Context, evt ArticleSearchSyncEvent) error
+	ProduceArticleFeedEvent(ctx context.Context, evt ArticleFeedPublishEvent) error
 }
 
 type KafkaProducer struct {
@@ -52,6 +61,21 @@ func (k *KafkaProducer) ProduceArticleSearchSyncEvent(ctx context.Context, evt A
 	}
 	_, _, err = k.producer.SendMessage(&sarama.ProducerMessage{
 		Topic: TopicSyncArticleSearch,
+		Value: sarama.ByteEncoder(data),
+	})
+	return err
+}
+
+func (k *KafkaProducer) ProduceArticleFeedEvent(ctx context.Context, evt ArticleFeedPublishEvent) error {
+	if k.producer == nil || evt.Uid <= 0 || evt.Aid <= 0 {
+		return nil
+	}
+	data, err := json.Marshal(evt)
+	if err != nil {
+		return err
+	}
+	_, _, err = k.producer.SendMessage(&sarama.ProducerMessage{
+		Topic: TopicArticleFeed,
 		Value: sarama.ByteEncoder(data),
 	})
 	return err

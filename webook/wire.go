@@ -8,6 +8,7 @@ import (
 	dao2 "github.com/webook-project/webook/webook/interactive/repository/dao"
 	service2 "github.com/webook-project/webook/webook/interactive/service"
 	article3 "github.com/webook-project/webook/webook/internal/events/article"
+	feedevt "github.com/webook-project/webook/webook/internal/events/feed"
 	"github.com/webook-project/webook/webook/internal/repository"
 	article2 "github.com/webook-project/webook/webook/internal/repository/article"
 	"github.com/webook-project/webook/webook/internal/repository/cache"
@@ -56,6 +57,7 @@ func InitWebServer() *App {
 		ioc.InitCommentGRPCClient,
 		ioc.InitSearchGRPCClient,
 		ioc.InitRewardGRPCClient,
+		ioc.InitFeedGRPCClient,
 
 		ioc.InitJobs,
 		ioc.InitRankingJob,
@@ -64,6 +66,7 @@ func InitWebServer() *App {
 
 		// consumer
 		article3.NewKafkaProducer,
+		feedevt.NewKafkaFeedProducer,
 		// 初始化Dao
 		dao.NewGORMUserDAO,
 		article.NewGORMArticleDAO,
@@ -93,6 +96,7 @@ func InitWebServer() *App {
 		web.NewCommentHandler,
 		web.NewSearchHandler,
 		web.NewAiNewsDigestHandler,
+		web.NewFeedHandler,
 		web.NewOAuth2WechatHandler,
 
 		//ioc.NewWechatHandlerConfig,

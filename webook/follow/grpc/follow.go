@@ -1,4 +1,4 @@
-﻿package grpc
+package grpc
 
 import (
 	"context"
@@ -27,7 +27,7 @@ func (f *FollowServiceServer) Register(server grpc.ServiceRegistrar) {
 }
 
 func (f *FollowServiceServer) GetFollowee(ctx context.Context, request *followv1.GetFolloweeRequest) (*followv1.GetFolloweeResponse, error) {
-	relationList, err := f.svc.GetFollowee(ctx, request.Follower, request.Offset, request.Limit)
+	relationList, err := f.svc.GetFollowee(ctx, request.GetFollower(), request.GetOffset(), request.GetLimit())
 	if err != nil {
 		return nil, err
 	}
@@ -40,8 +40,35 @@ func (f *FollowServiceServer) GetFollowee(ctx context.Context, request *followv1
 	}, nil
 }
 
+func (f *FollowServiceServer) GetFollower(ctx context.Context, request *followv1.GetFollowerRequest) (*followv1.GetFollowerResponse, error) {
+	relationList, err := f.svc.GetFollower(ctx, request.GetFollowee(), 0, 1000)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]*followv1.FollowRelation, 0, len(relationList))
+	for _, relation := range relationList {
+		res = append(res, f.convertToView(relation))
+	}
+	return &followv1.GetFollowerResponse{
+		FollowRelations: res,
+	}, nil
+}
+
+func (f *FollowServiceServer) GetFollowStatic(ctx context.Context, request *followv1.GetFollowStaticRequest) (*followv1.GetFollowStaticResponse, error) {
+	st, err := f.svc.GetFollowStatics(ctx, request.GetFollowee())
+	if err != nil {
+		return nil, err
+	}
+	return &followv1.GetFollowStaticResponse{
+		FollowStatic: &followv1.FollowStatic{
+			Followers: st.Followers,
+			Followees: st.Followees,
+		},
+	}, nil
+}
+
 func (f *FollowServiceServer) FollowInfo(ctx context.Context, request *followv1.FollowInfoRequest) (*followv1.FollowInfoResponse, error) {
-	info, err := f.svc.FollowInfo(ctx, request.Follower, request.Followee)
+	info, err := f.svc.FollowInfo(ctx, request.GetFollower(), request.GetFollowee())
 	if errors.Is(err, repository.ErrFollowRelationNotFound) {
 		return &followv1.FollowInfoResponse{}, nil
 	}
@@ -54,12 +81,12 @@ func (f *FollowServiceServer) FollowInfo(ctx context.Context, request *followv1.
 }
 
 func (f *FollowServiceServer) Follow(ctx context.Context, request *followv1.FollowRequest) (*followv1.FollowResponse, error) {
-	err := f.svc.Follow(ctx, request.Follower, request.Followee)
+	err := f.svc.Follow(ctx, request.GetFollower(), request.GetFollowee())
 	return &followv1.FollowResponse{}, err
 }
 
 func (f *FollowServiceServer) CancelFollow(ctx context.Context, request *followv1.CancelFollowRequest) (*followv1.CancelFollowResponse, error) {
-	err := f.svc.CancelFollow(ctx, request.Follower, request.Followee)
+	err := f.svc.CancelFollow(ctx, request.GetFollower(), request.GetFollowee())
 	return &followv1.CancelFollowResponse{}, err
 }
 

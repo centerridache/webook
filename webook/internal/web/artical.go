@@ -11,6 +11,7 @@ import (
 	"time"
 
 	followv1 "github.com/webook-project/webook/webook/api/proto/gen/follow/v1"
+	feedevt "github.com/webook-project/webook/webook/internal/events/feed"
 	intrv1 "github.com/webook-project/webook/webook/api/proto/gen/intr/v1"
 	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
 	"github.com/webook-project/webook/webook/internal/domain"
@@ -34,13 +35,19 @@ var articleTracer = otel.Tracer("webook/internal/web/article")
 var _ handler = (*ArticleHandler)(nil)
 
 type ArticleHandler struct {
-	svc         service.ArticleService
-	l           logger.LoggerV1
-	intrSvc     intrv1.InteractiveServiceClient
-	rewardSvc   rewardv1.RewardServiceClient
-	followSvc   followv1.FollowServiceClient
-	rankingRepo repository.RankingRepository
-	biz         string
+	svc          service.ArticleService
+	l            logger.LoggerV1
+	intrSvc      intrv1.InteractiveServiceClient
+	rewardSvc    rewardv1.RewardServiceClient
+	followSvc    followv1.FollowServiceClient
+	rankingRepo  repository.RankingRepository
+	feedProducer feedevt.Producer
+	biz          string
+}
+
+// SetFeedProducer 注入可选的 Feed 事件生产者（保持构造函数向后兼容既有单元测试）。
+func (h *ArticleHandler) SetFeedProducer(p feedevt.Producer) {
+	h.feedProducer = p
 }
 
 func NewArticleHandler(svc service.ArticleService,
@@ -347,6 +354,21 @@ func (a *ArticleHandler) Like(ctx *gin.Context, req LikeReq, uc ijwt.UserClaims)
 			Msg:  "系统错误",
 		}, err
 	}
+	if req.Like && a.feedProducer != nil && a.svc != nil {
+		baseCtx := context.WithoutCancel(ctx.Request.Context())
+		aid, liker := req.Id, uc.Id
+		go func() {
+			fCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+			defer cancel()
+			art, gErr := a.svc.GetById(fCtx, aid)
+			if gErr != nil || art.Author.Id <= 0 || art.Author.Id == liker {
+				return
+			}
+			if pErr := a.feedProducer.ProduceArticleLiked(fCtx, liker, art.Author.Id, aid, art.Title); pErr != nil {
+				a.l.Error("投递点赞 Feed 事件失败", logger.Int64("aid", aid), logger.Error(pErr))
+			}
+		}()
+	}
 	return ginx.Result{Msg: "OK"}, nil
 }
 
@@ -394,6 +416,17 @@ func (a *ArticleHandler) Follow(ctx *gin.Context, req CollectReq, uc ijwt.UserCl
 	})
 	if err != nil {
 		return ginx.Result{Code: 5, Msg: "系统错误"}, err
+	}
+	if a.feedProducer != nil {
+		baseCtx := context.WithoutCancel(ctx.Request.Context())
+		follower, followee := uc.Id, req.Id
+		go func() {
+			fCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+			defer cancel()
+			if pErr := a.feedProducer.ProduceUserFollowed(fCtx, follower, followee); pErr != nil {
+				a.l.Error("投递关注 Feed 事件失败", logger.Int64("followee", followee), logger.Error(pErr))
+			}
+		}()
 	}
 	return ginx.Result{Msg: "OK"}, nil
 }

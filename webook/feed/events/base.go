@@ -1,4 +1,4 @@
-﻿package events
+package events
 
 import (
 	"context"
@@ -14,8 +14,8 @@ import (
 const topicFeedEvent = "feed_event"
 
 type FeedEvent struct {
-	Type     string
-	Metadata map[string]string
+	Type     string            `json:"type"`
+	Metadata map[string]string `json:"metadata"`
 }
 
 type FeedEventConsumer struct {
@@ -36,24 +36,30 @@ func NewFeedEventConsumer(
 }
 
 func (r *FeedEventConsumer) Start() error {
-	cg, err := sarama.NewConsumerGroupFromClient("feed_event",
-		r.client)
+	cg, err := sarama.NewConsumerGroupFromClient("feed_event", r.client)
 	if err != nil {
 		return err
 	}
 	go func() {
-		err := cg.Consume(context.Background(),
-			[]string{topicFeedEvent},
-			saramax.NewHandler[FeedEvent](r.l, r.Consume))
-		if err != nil {
-			r.l.Error("退出了消费循环异常", logger.Error(err))
+		for {
+			err := cg.Consume(context.Background(),
+				[]string{topicFeedEvent},
+				saramax.NewHandler[FeedEvent](r.l, r.Consume))
+			if err != nil {
+				r.l.Error("feed_event 消费循环异常，稍后重连", logger.Error(err))
+				time.Sleep(time.Second)
+			}
 		}
 	}()
-	return err
+	return nil
 }
+
 func (r *FeedEventConsumer) Consume(msg *sarama.ConsumerMessage,
 	evt FeedEvent) error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	if evt.Type == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	return r.svc.CreateFeedEvent(ctx, domain.FeedEvent{
 		Type: evt.Type,

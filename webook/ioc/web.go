@@ -23,7 +23,7 @@ import (
 func InitWebServer(mdls []gin.HandlerFunc, userHdl *web.UserHandler,
 	oauth2WechatHandler *web.OAuth2WechatHandler, articleHdl *web.ArticleHandler,
 	commentHdl *web.CommentHandler, searchHdl *web.SearchHandler,
-	aiNewsHdl *web.AiNewsDigestHandler) *gin.Engine {
+	aiNewsHdl *web.AiNewsDigestHandler, feedHdl *web.FeedHandler) *gin.Engine {
 	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -39,6 +39,9 @@ func InitWebServer(mdls []gin.HandlerFunc, userHdl *web.UserHandler,
 	}
 	if aiNewsHdl != nil {
 		aiNewsHdl.RegisterRoutes(server)
+	}
+	if feedHdl != nil {
+		feedHdl.RegisterRoutes(server)
 	}
 	oauth2WechatHandler.RegisterRoutes(server)
 	// 仅在显式开启调试指标端点时注册 /test/metric（避免线上暴露随机 Sleep 接口）

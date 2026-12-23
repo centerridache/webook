@@ -2,10 +2,11 @@ package dao
 
 import (
 	"context"
+
 	"gorm.io/gorm"
 )
 
-// FeedPullEventDAO 拉模型
+// FeedPullEventDAO 拉模型（发件箱）
 type FeedPullEventDAO interface {
 	CreatePullEvent(ctx context.Context, event FeedPullEvent) error
 	FindPullEventList(ctx context.Context, uids []int64, timestamp, limit int64) ([]FeedPullEvent, error)
@@ -14,11 +15,10 @@ type FeedPullEventDAO interface {
 
 type FeedPullEvent struct {
 	Id      int64  `gorm:"primaryKey,autoIncrement"`
-	UID     int64  `gorm:"column:uid;type:int(11);not null;"`
-	Type    string `gorm:"column:type;type:varchar(255);comment:类型"`
+	UID     int64  `gorm:"column:uid;type:bigint;not null;index:idx_pull_uid_ctime"`
+	Type    string `gorm:"column:type;type:varchar(64);comment:类型"`
 	Content string `gorm:"column:content;type:text;"`
-	// 发生时间
-	Ctime int64 `gorm:"column:ctime;comment:发生时间"`
+	Ctime   int64  `gorm:"column:ctime;index:idx_pull_uid_ctime;comment:发生时间"`
 }
 
 type feedPullEventDAO struct {
@@ -32,6 +32,9 @@ func NewFeedPullEventDAO(db *gorm.DB) FeedPullEventDAO {
 }
 
 func (f *feedPullEventDAO) FindPullEventListWithTyp(ctx context.Context, typ string, uids []int64, timestamp, limit int64) ([]FeedPullEvent, error) {
+	if len(uids) == 0 {
+		return nil, nil
+	}
 	var events []FeedPullEvent
 	err := f.db.WithContext(ctx).
 		Where("uid in ?", uids).
@@ -48,6 +51,9 @@ func (f *feedPullEventDAO) CreatePullEvent(ctx context.Context, event FeedPullEv
 }
 
 func (f *feedPullEventDAO) FindPullEventList(ctx context.Context, uids []int64, timestamp, limit int64) ([]FeedPullEvent, error) {
+	if len(uids) == 0 {
+		return nil, nil
+	}
 	var events []FeedPullEvent
 	err := f.db.WithContext(ctx).
 		Where("uid in ?", uids).

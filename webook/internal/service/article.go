@@ -105,7 +105,30 @@ func (a *articleService) Publish(ctx context.Context, art domain.Article) (int64
 		return 0, err
 	}
 	a.notifyArticleSearchSync(ctx, id, domain.ArticleStatusPublished, art.Title, art.Content)
+	a.notifyArticleFeedPublished(art.Author.Id, id, art.Title)
 	return id, nil
+}
+
+// notifyArticleFeedPublished 异步向 Kafka 投递文章发表事件，驱动 feed 微服务推拉分发。
+func (a *articleService) notifyArticleFeedPublished(uid, aid int64, title string) {
+	if a.producer == nil || uid <= 0 || aid <= 0 {
+		return
+	}
+	evt := article2.ArticleFeedPublishEvent{
+		Uid:   uid,
+		Aid:   aid,
+		Title: title,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := a.producer.ProduceArticleFeedEvent(ctx, evt); err != nil {
+			a.l.Error("投递文章 Feed 事件失败",
+				logger.Int64("art_id", aid),
+				logger.Int64("uid", uid),
+				logger.Error(err))
+		}
+	}()
 }
 
 // notifyArticleSearchSync 通过 Kafka 更新 search/ES 中的文章状态（仅 status=2 可被搜到）。
