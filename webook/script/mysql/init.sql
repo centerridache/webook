@@ -1,1 +1,14 @@
+-- 主服务及共享库
 CREATE DATABASE IF NOT EXISTS webook DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- 各独立微服务数据库（对应各子服务 config/dev.yaml）
+CREATE DATABASE IF NOT EXISTS webook_account DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS webook_intr DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS webook_payment DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS webook_reward DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS webook_article DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- 集成测试及默认兜底数据库
+CREATE DATABASE IF NOT EXISTS webook_comment DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS webook_tag DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS webook_default DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

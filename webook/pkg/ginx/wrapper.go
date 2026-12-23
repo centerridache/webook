@@ -1,4 +1,4 @@
-﻿package ginx
+package ginx
 
 import (
 	"net/http"
@@ -18,7 +18,7 @@ func InitCounter(opt prometheus.CounterOpts) {
 	vector = prometheus.NewCounterVec(opt,
 		[]string{"code"})
 	// 可以考虑使用 code methed HTTP 命中路由
-	prometheus.MustRegister(vector)
+	_ = prometheus.Register(vector)
 }
 
 func Wrap(fn func(ctx *gin.Context) (Result, error)) gin.HandlerFunc {

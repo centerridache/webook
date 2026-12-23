@@ -1,4 +1,4 @@
-﻿package web
+package web
 
 import (
 	"errors"
@@ -10,7 +10,6 @@ import (
 	regexp "github.com/dlclark/regexp2"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -261,38 +260,28 @@ func (u *UserHandler) LogoutJWT(ctx *gin.Context) {
 	})
 }
 
-// RefreshToken 可以同时刷新长短 token，用 redis 来记录是否有效，即 refresh_token 是一次性的
-// 参考登录校验部分，比较 User-Agent 来增强安全性
+// RefreshToken 校验 refresh_token、比对 User-Agent 并作废旧 ssid，一次性轮换签发新的长短 Token。
 func (u *UserHandler) RefreshToken(ctx *gin.Context) {
-	ctx.Request.Context()
-	// 只有这个接口，拿出来的才是 refresh_token，其它地方都是 access token
 	refreshToken := u.ExtractToken(ctx)
-	var rc ijwt.RefreshClaims
-	token, err := jwt.ParseWithClaims(refreshToken, &rc, func(token *jwt.Token) (interface{}, error) {
-		return ijwt.RtKey, nil
-	})
-	if err != nil || !token.Valid {
-		zap.L().Error("系统异常", zap.Error(err))
+	rc, err := u.ParseRefreshToken(refreshToken)
+	if err != nil || rc.Uid == 0 {
 		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
-	err = u.CheckSession(ctx, rc.Ssid)
-	if err != nil {
-		// 信息量不足
-		zap.L().Error("系统异常", zap.Error(err))
-		// 要么 redis 有问题，要么已经退出登录
+	if rc.UserAgent != "" && rc.UserAgent != ctx.Request.UserAgent() {
+		zap.L().Warn("refresh_token User-Agent 不一致", zap.Int64("uid", rc.Uid))
 		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
-	// 搞个新的 access_token
-	err = u.SetJWTToken(ctx, rc.Uid, rc.Ssid)
-	if err != nil {
+	if err = u.CheckSession(ctx, rc.Ssid); err != nil {
 		ctx.AbortWithStatus(http.StatusUnauthorized)
-		zap.L().Error("系统异常", zap.Error(err))
-		// 正常来说，msg 的部分就应该包含足够的定位信息
-		zap.L().Error("ijoihpidf 设置 JWT token 出现异常",
+		return
+	}
+	if err = u.RotateTokens(ctx, rc.Uid, rc.Ssid); err != nil {
+		zap.L().Error("轮换 JWT token 异常",
 			zap.Error(err),
 			zap.String("method", "UserHandler:RefreshToken"))
+		ctx.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
 	ctx.JSON(http.StatusOK, Result{
@@ -317,13 +306,7 @@ func (u *UserHandler) LoginSMS(ctx *gin.Context) {
 			Code: 5,
 			Msg:  "系统错误",
 		})
-		zap.L().Error("校验验证码出错", zap.Error(err),
-			// 不能这样打，因为手机号码是敏感数据，你不能达到日志里面
-			// 打印加密后的串
-			// 脱敏，152****1234
-			zap.String("手机号码", req.Phone))
-		// 最多最多就这样
-		zap.L().Debug("", zap.String("手机号码", req.Phone))
+		zap.L().Error("校验验证码出错", zap.Error(err))
 		return
 	}
 	if !ok {

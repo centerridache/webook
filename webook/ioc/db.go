@@ -1,4 +1,4 @@
-﻿package ioc
+package ioc
 
 import (
 	"fmt"
@@ -33,10 +33,10 @@ func InitDb(l logger.LoggerV1) *gorm.DB {
 			// 正常50ms，100ms都可以
 			// SQL 查询必然要求命中索引，最好就是走一次磁盘IO
 			// 一次磁盘IO 10ms左右
-			SlowThreshold:             time.Millisecond * 10,
+			SlowThreshold:             200 * time.Millisecond,
 			IgnoreRecordNotFoundError: true,
 			ParameterizedQueries:      true,
-			LogLevel:                  glogger.Info,
+			LogLevel:                  glogger.Warn,
 		}),
 	})
 	if err != nil {

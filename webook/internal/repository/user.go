@@ -1,4 +1,4 @@
-﻿package repository
+package repository
 
 import (
 	"context"
@@ -123,11 +123,11 @@ func (r *CacheUserRepository) FindById(ctx context.Context, id int64) (domain.Us
 	//if err != nil {
 	//	// 打日志，做监控就好
 	//}
+	baseCtx := context.WithoutCancel(ctx)
 	go func() {
-		err = r.cache.Set(ctx, u)
-		if err != nil {
-			// 打日志，做监控就好
-		}
+		cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+		defer cancel()
+		_ = r.cache.Set(cCtx, u)
 	}()
 	return u, nil
 	// 这里怎么办 err = io.EOF

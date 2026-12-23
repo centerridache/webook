@@ -1,4 +1,4 @@
-﻿package web
+package web
 
 import (
 	"bytes"
@@ -8,23 +8,21 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/webook-project/webook/webook/internal/domain"
 	"github.com/webook-project/webook/webook/internal/service"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/pkg/logger"
-	"github.com/gin-gonic/gin"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
 func TestArticleHandler_Publish(t *testing.T) {
 	testCases := []struct {
-		name string
-
-		mock func(ctrl *gomock.Controller) service.ArticleService
-		reqBody string
-
+		name     string
+		mock     func(ctrl *gomock.Controller) service.ArticleService
+		reqBody  string
 		wantCode int
 		wantRes  Result
 	}{
@@ -49,7 +47,6 @@ func TestArticleHandler_Publish(t *testing.T) {
 			wantCode: http.StatusOK,
 			wantRes: Result{
 				Data: float64(1),
-				Msg:  "ok",
 			},
 		},
 		{
@@ -73,7 +70,7 @@ func TestArticleHandler_Publish(t *testing.T) {
 			wantCode: http.StatusOK,
 			wantRes: Result{
 				Code: 5,
-				Msg:  "系统失败",
+				Msg:  "系统错误",
 			},
 		},
 	}
@@ -83,24 +80,21 @@ func TestArticleHandler_Publish(t *testing.T) {
 			defer ctrl.Finish()
 
 			server := gin.Default()
-			// 模拟登录态
+			// 与 login_jwt 中间件保持一致：键为 "users"，值为 ijwt.UserClaims
 			server.Use(func(ctx *gin.Context) {
-				ctx.Set("claims", &ijwt.UserClaims{
+				ctx.Set("users", ijwt.UserClaims{
 					Id: 1,
 				})
 			})
-			h := NewArticleHandler(tc.mock(ctrl), nil, &logger.NopLogger{}, nil, nil)
+			h := NewArticleHandler(tc.mock(ctrl), nil, &logger.NopLogger{}, nil, nil, nil)
 			h.RegisterRoutes(server)
 			req, err := http.NewRequest(http.MethodPost,
 				"/articles/publish", bytes.NewBuffer([]byte(tc.reqBody)))
 			require.NoError(t, err)
-
 			req.Header.Set("Content-Type", "application/json")
 
 			resp := httptest.NewRecorder()
-
 			server.ServeHTTP(resp, req)
-			// 检查响应状态码是否为200
 			assert.Equal(t, tc.wantCode, resp.Code)
 			if resp.Code != http.StatusOK {
 				return

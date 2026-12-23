@@ -5,7 +5,8 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: hostpath   # 用你集群里这个
+  # 与 k8s-mysql-pv.yaml 保持一致，避免 PVC 长期处于 Pending
+  storageClassName: manual
   resources:
     requests:
       storage: 1Gi

@@ -17,12 +17,8 @@ type MiddlewareBuilder struct {
 }
 
 func (m *MiddlewareBuilder) Build() gin.HandlerFunc {
-	// pattern 是指命中路由
-	// status 是指http的status
-	// 尽量不要用 path ，会有BUG，detail/:id，这种每一个id 是一个summary 会顶爆服务器
 	labels := []string{"method", "pattern", "status"}
 	summary := prometheus.NewSummaryVec(prometheus.SummaryOpts{
-		// Namespace,Subsystem,Name不能有连字符 - 必须是 _
 		Namespace: m.Namespace,
 		Subsystem: m.Subsystem,
 		Name:      m.Name + "_resp_time",
@@ -37,9 +33,9 @@ func (m *MiddlewareBuilder) Build() gin.HandlerFunc {
 			0.999: 0.0001,
 		},
 	}, labels)
-	prometheus.MustRegister(summary)
+	_ = prometheus.Register(summary)
+
 	gauge := prometheus.NewGauge(prometheus.GaugeOpts{
-		// Namespace,Subsystem,Name不能有连字符 - 必须是 _
 		Namespace: m.Namespace,
 		Subsystem: m.Subsystem,
 		Name:      m.Name + "_active_req",
@@ -48,16 +44,15 @@ func (m *MiddlewareBuilder) Build() gin.HandlerFunc {
 			"instance_id": m.InstanceID,
 		},
 	})
+	_ = prometheus.Register(gauge)
+
 	return func(ctx *gin.Context) {
 		start := time.Now()
-		// 最终执行到业务里面
-		ctx.Next()
 		gauge.Inc()
 		defer func() {
 			duration := time.Since(start)
 			gauge.Dec()
 			pattern := ctx.FullPath()
-			// 404
 			if pattern == "" {
 				pattern = "unknown"
 			}
@@ -65,7 +60,7 @@ func (m *MiddlewareBuilder) Build() gin.HandlerFunc {
 				ctx.Request.Method,
 				pattern,
 				strconv.Itoa(ctx.Writer.Status()),
-			).Observe(float64(duration.Seconds()))
+			).Observe(duration.Seconds())
 		}()
 		ctx.Next()
 	}

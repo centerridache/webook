@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { App, Button, Card, DatePicker, Form, Input, Space, Typography } from 'antd';
 import { ArrowLeftOutlined, SaveOutlined } from '@ant-design/icons';
 import axios from '@/axios/axios';
-import moment from 'moment';
+import dayjs, { Dayjs } from 'dayjs';
 import router from 'next/router';
 import SiteShell from '@/components/site-shell';
 import WebookLoader from '@/components/webook-loader';
@@ -18,13 +18,13 @@ function EditForm() {
     const [submitting, setSubmitting] = useState(false);
     const [form] = Form.useForm();
 
-    const onFinish = (values: { nickname?: string; birthday?: moment.Moment; aboutMe?: string }) => {
+    const onFinish = (values: { nickname?: string; birthday?: Dayjs | null; aboutMe?: string }) => {
         const payload: { nickname?: string; birthday?: string; aboutMe?: string } = {
             nickname: values.nickname,
             aboutMe: values.aboutMe,
         };
         if (values.birthday) {
-            payload.birthday = moment(values.birthday).format('YYYY-MM-DD');
+            payload.birthday = dayjs(values.birthday).format('YYYY-MM-DD');
         }
         setSubmitting(true);
         axios
@@ -70,7 +70,7 @@ function EditForm() {
 
     useEffect(() => {
         form.setFieldsValue({
-            birthday: data.birthday ? moment(data.birthday, 'YYYY-MM-DD') : null,
+            birthday: data.birthday ? dayjs(data.birthday, 'YYYY-MM-DD') : null,
             nickname: data.nickname,
             aboutMe: data.aboutMe,
         });

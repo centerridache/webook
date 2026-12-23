@@ -1,4 +1,4 @@
-﻿package article
+package article
 
 import (
 	"context"
@@ -78,12 +78,15 @@ func (repo *CachedArticleRepository) GetPublishedById(ctx context.Context, id in
 		Ctime: time.UnixMilli(art.Ctime),
 		Utime: time.UnixMilli(art.Utime),
 	}
-	// 也可以同步
+	// 异步写缓存：脱离 HTTP 请求取消生命周期并附带独立超时
+	baseCtx := context.WithoutCancel(ctx)
 	go func() {
-		cacheErr := repo.cache.SetPub(ctx, res)
+		cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+		defer cancel()
+		cacheErr := repo.cache.SetPub(cCtx, res)
 		if cacheErr != nil {
 			repo.l.Error("缓存已发表文章失败", logger.Error(cacheErr),
-				logger.Int64("uid", res.Id))
+				logger.Int64("aid", res.Id))
 		}
 	}()
 	return res, nil
@@ -107,8 +110,11 @@ func (repo *CachedArticleRepository) List(ctx context.Context, uid int64, offset
 	if offset == 0 && limit <= 100 {
 		data, err := repo.cache.GetFirstPage(ctx, uid)
 		if err == nil {
+			baseCtx := context.WithoutCancel(ctx)
 			go func() {
-				repo.preCache(ctx, data)
+				cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+				defer cancel()
+				repo.preCache(cCtx, data)
 			}()
 			return data, err
 		}
@@ -120,13 +126,16 @@ func (repo *CachedArticleRepository) List(ctx context.Context, uid int64, offset
 	data := slice.Map[article.Article, domain.Article](res, func(idx int, src article.Article) domain.Article {
 		return repo.toDomain(src)
 	})
-	// 回写缓存，可以异步也可以同步
+	// 回写缓存，脱离请求取消生命周期
+	baseCtx := context.WithoutCancel(ctx)
 	go func() {
-		cacheErr := repo.cache.SetFirstPage(ctx, uid, data)
+		cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+		defer cancel()
+		cacheErr := repo.cache.SetFirstPage(cCtx, uid, data)
 		if cacheErr != nil {
 			repo.l.Error("回写缓存失败", logger.Error(cacheErr))
 		}
-		repo.preCache(ctx, data)
+		repo.preCache(cCtx, data)
 	}()
 	return data, nil
 }
@@ -191,21 +200,24 @@ func (repo *CachedArticleRepository) Sync(ctx context.Context,
 	}
 	// 异步更新缓存：必须先清读者端缓存，否则 GetPublishedById 仍可能命中旧的半截 JSON；
 	// 且必须用 Sync 返回的 id 写回 pubArt.Id，避免新建文章时 Id 仍为 0 导致写错 Redis key。
+	baseCtx := context.WithoutCancel(ctx)
 	go func(savedId int64) {
+		cCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+		defer cancel()
 		pubArt := art
 		pubArt.Id = savedId
 		author := pubArt.Author.Id
-		cacheErr := repo.cache.DelFirstPage(ctx, author)
+		cacheErr := repo.cache.DelFirstPage(cCtx, author)
 		if cacheErr != nil {
 			repo.l.Error("删除第一页缓存失败",
 				logger.Int64("author", author), logger.Error(cacheErr))
 		}
-		cacheErr = repo.cache.DelPub(ctx, savedId)
+		cacheErr = repo.cache.DelPub(cCtx, savedId)
 		if cacheErr != nil {
 			repo.l.Error("删除读者端文章缓存失败",
 				logger.Int64("aid", savedId), logger.Error(cacheErr))
 		}
-		user, userErr := repo.userRepo.FindById(ctx, author)
+		user, userErr := repo.userRepo.FindById(cCtx, author)
 		if userErr != nil {
 			repo.l.Error("提前设置缓存准备用户信息失败",
 				logger.Int64("uid", author), logger.Error(userErr))
@@ -214,7 +226,7 @@ func (repo *CachedArticleRepository) Sync(ctx context.Context,
 			Id:   user.Id,
 			Name: user.Nickname,
 		}
-		cacheErr = repo.cache.SetPub(ctx, pubArt)
+		cacheErr = repo.cache.SetPub(cCtx, pubArt)
 		if cacheErr != nil {
 			repo.l.Error("提前设置缓存失败",
 				logger.Int64("author", author), logger.Error(cacheErr))

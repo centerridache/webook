@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend:
+    name: Go Build & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go Vet (webook core & services)
+        run: go vet ./webook/...
+
+      - name: Build Gateway & Microservices
+        run: |
+          go build ./webook
+          go build ./webook/account
+          go build ./webook/comment
+          go build ./webook/feed
+          go build ./webook/follow
+          go build ./webook/interactive
+          go build ./webook/payment
+          go build ./webook/reward
+          go build ./webook/search
+          go build ./webook/tag
+
+      - name: Run Core Unit Tests
+        run: |
+          go test -v ./webook/internal/web/...
+          go test -v ./webook/internal/service/...
+          go test -v ./webook/internal/repository/...
+
+  frontend:
+    name: Next.js Typecheck & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: webook-fe
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: webook-fe/package-lock.json
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: TypeScript check & production build
+        run: npm run build

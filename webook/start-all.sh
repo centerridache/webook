@@ -37,7 +37,7 @@ RUN_CMD="${RUN_CMD:-go run .}"
 
 # 与各服务 config/dev.yaml（或 follow/config.yaml）中监听端口一致；不含 payment。
 # stop 时按端口兜底杀进程，避免 go run 子进程与 pid 文件不一致导致「端口仍被占用」。
-WEBOOK_SERVICE_PORTS="8080 8081 8076 8082 8090 8096 8097 8098 8099 8100 50052"
+WEBOOK_SERVICE_PORTS="8080 8081 8070 8076 8082 8090 8096 8097 8098 8099 8100 8101 50052"
 
 kill_listeners_on_webook_ports() {
     local sig="$1"

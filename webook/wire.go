@@ -1,4 +1,4 @@
-﻿//go:build wireinject
+//go:build wireinject
 
 package main
 
@@ -55,6 +55,7 @@ func InitWebServer() *App {
 		ioc.InitFollowGRPCClient,
 		ioc.InitCommentGRPCClient,
 		ioc.InitSearchGRPCClient,
+		ioc.InitRewardGRPCClient,
 
 		ioc.InitJobs,
 		ioc.InitRankingJob,

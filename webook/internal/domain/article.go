@@ -1,6 +1,12 @@
 package domain
 
-import "time"
+import (
+	"regexp"
+	"strings"
+	"time"
+)
+
+var reHTMLTag = regexp.MustCompile(`<[^>]*>`)
 
 type Article struct {
 	Id      int64
@@ -13,12 +19,15 @@ type Article struct {
 	Utime  time.Time
 }
 
+// Abstract 提取去除 HTML 标签后的纯文本摘要，避免截断在半个标签或巨幅 Base64 图片字符串中间。
 func (a Article) Abstract() string {
-	cs := []rune(a.Content)
-	if len(cs) < 100 {
-		return a.Content
+	plain := reHTMLTag.ReplaceAllString(a.Content, " ")
+	plain = strings.Join(strings.Fields(plain), " ")
+	cs := []rune(plain)
+	if len(cs) <= 120 {
+		return plain
 	}
-	return string(cs[:100])
+	return string(cs[:120]) + "…"
 }
 
 type ArticleStatus uint8
@@ -68,7 +77,3 @@ type Author struct {
 	Id   int64
 	Name string
 }
-
-//type AuthorV1 struct {
-//	article []Article
-//}

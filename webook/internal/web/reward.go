@@ -1,68 +1,55 @@
-﻿package web
+package web
 
 import (
 	"context"
+	"time"
+
+	"github.com/gin-gonic/gin"
 	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
 	"github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/pkg/ginx"
-	"github.com/gin-gonic/gin"
-	"time"
 )
 
 type RewardHandler struct {
 	client rewardv1.RewardServiceClient
-	//artClient articlev1.ArticleServiceClient
 }
 
-//func NewRewardHandler(client rewardv1.RewardServiceClient,
-//	artClient articlev1.ArticleServiceClient) *RewardHandler {
-//	return &RewardHandler{client: client, artClient: artClient}
-//}
+func NewRewardHandler(client rewardv1.RewardServiceClient) *RewardHandler {
+	return &RewardHandler{client: client}
+}
 
 func (h *RewardHandler) RegisterRoutes(server *gin.Engine) {
 	rg := server.Group("/reward")
 	rg.POST("/detail",
-		ginx.WrapBodyAndToken[GetRewardReq](h.GetReward))
-	//rg.POST("/article",
-	//	ginx.WrapBodyAndToken[GetRewardReq](h.GetReward))
+		ginx.WrapBodyAndToken[GetRewardReq, jwt.UserClaims](h.GetReward))
 }
 
 type GetRewardReq struct {
-	Rid int64
+	Rid int64 `json:"rid"`
 }
 
-// GetReward 前端传过来一个超长的超时时间，例如说 10s
-// 后端去轮询
-// 可能引来巨大的性能问题
-// 真正优雅的还是前端来轮询
-// stream
 func (h *RewardHandler) GetReward(
 	ctx *gin.Context,
 	req GetRewardReq,
 	claims jwt.UserClaims) (ginx.Result, error) {
-
-	for {
-		newCtx, cancel := context.WithTimeout(ctx, time.Second)
-		resp, err := h.client.GetReward(newCtx, &rewardv1.GetRewardRequest{
-			Rid: req.Rid,
-			Uid: claims.Id,
-		})
-		cancel()
-		if err != nil {
-			return ginx.Result{
-				Code: 5,
-				Msg:  "系统错误",
-			}, err
-		}
-		if resp.Status == 1 {
-			continue
-		}
-		return ginx.Result{
-			// 暂时也就是只需要状态
-			Data: resp.Status.String(),
-		}, nil
+	if h.client == nil {
+		return ginx.Result{Code: 5, Msg: "打赏服务暂不可用"}, nil
 	}
-
+	rpcCtx, cancel := context.WithTimeout(ctx.Request.Context(), 3*time.Second)
+	defer cancel()
+	resp, err := h.client.GetReward(rpcCtx, &rewardv1.GetRewardRequest{
+		Rid: req.Rid,
+		Uid: claims.Id,
+	})
+	if err != nil {
+		return ginx.Result{
+			Code: 5,
+			Msg:  "系统错误",
+		}, err
+	}
+	return ginx.Result{
+		Data: resp.GetStatus().String(),
+	}, nil
 }
 
 type RewardArticleReq struct {

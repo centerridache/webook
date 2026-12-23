@@ -12,6 +12,7 @@
 | `webook/config/dev.yaml` → `db` / `redis` / `kafka` | 若中间件不在本机默认端口，改 DSN 与地址 |
 | `webook/config/dev.yaml` → `aliyun.dm.account_name` | 不用阿里云邮件可忽略；要用就改成你的发信地址 |
 | `webook/config/dev.yaml` → `content_review` | 无 DeepSeek Key 时改为 `provider: local`；用 AI 审核则设置环境变量 `DEEPSEEK_API_KEY` |
+| 环境变量 `WEBOOK_JWT_AT_KEY` / `WEBOOK_JWT_RT_KEY` | **上云必配**：分别设置高强度随机字符串作为 Access / Refresh JWT 签名密钥 |
 | `webook-fe/.env.production` | 从 `.env.production.example` 复制，把 `NEXT_PUBLIC_API_BASE` 改成你的后端地址（如 `http://公网IP:8080`） |
 | GitHub 仓库设置 | 选好开源协议（MIT / Apache-2.0 等），需要时可把仓库设为「公开」 |
 
@@ -198,4 +199,4 @@ cd k6
 
 ## License
 
-本仓库开源用途以作者在 Gitee 仓库页声明的 License 为准。未单独声明时，仅供学习与交流。
+本项目采用 [MIT License](./LICENSE) 开源许可协议。

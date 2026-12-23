@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -11,22 +12,63 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"github.com/spf13/viper"
+	"go.uber.org/zap"
 )
 
-var (
-	AtKey = []byte("TtJfNSDtxB3X8uNU6MtVQaFjuzvBtup5")
-	RtKey = []byte("TtJfNSDtxB3X8xNU6MtVQaajuzvBtup5")
+const (
+	defaultDevAtKey = "webook-dev-only-access-secret-change-in-prod-32b"
+	defaultDevRtKey = "webook-dev-only-refresh-secret-change-in-prod-32"
 )
 
 type RedisJWTHandler struct {
-	// access_token key
-	atKey []byte
-	// refresh_token key
-	rtKey []byte
-	cmd   redis.Cmdable
+	atKey      []byte
+	rtKey      []byte
+	accessTTL  time.Duration
+	refreshTTL time.Duration
+	cmd        redis.Cmdable
+}
+
+func NewRedisJWTHandler(cmd redis.Cmdable) Handler {
+	atSecret := resolveSecret("WEBOOK_JWT_AT_KEY", "jwt.access_secret", defaultDevAtKey)
+	rtSecret := resolveSecret("WEBOOK_JWT_RT_KEY", "jwt.refresh_secret", defaultDevRtKey)
+
+	accessMin := viper.GetInt("jwt.access_ttl_minutes")
+	if accessMin <= 0 {
+		accessMin = 30 // 默认短 token 30 分钟
+	}
+	refreshHours := viper.GetInt("jwt.refresh_ttl_hours")
+	if refreshHours <= 0 {
+		refreshHours = 24 * 7 // 默认长 token 7 天
+	}
+
+	return &RedisJWTHandler{
+		atKey:      []byte(atSecret),
+		rtKey:      []byte(rtSecret),
+		accessTTL:  time.Duration(accessMin) * time.Minute,
+		refreshTTL: time.Duration(refreshHours) * time.Hour,
+		cmd:        cmd,
+	}
+}
+
+func resolveSecret(envKey, viperKey, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(viper.GetString(viperKey)); v != "" {
+		return v
+	}
+	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("WEBOOK_ENV")), "prod") {
+		zap.L().Warn("生产环境未配置 JWT 密钥环境变量，请立即设置 " + envKey)
+	}
+	return fallback
 }
 
 func (h *RedisJWTHandler) CheckSession(ctx *gin.Context, ssid string) error {
+	if ssid == "" {
+		return errors.New("empty session id")
+	}
 	val, err := h.cmd.Exists(ctx, fmt.Sprintf("users:ssid:%s", ssid)).Result()
 	switch err {
 	case redis.Nil:
@@ -41,105 +83,115 @@ func (h *RedisJWTHandler) CheckSession(ctx *gin.Context, ssid string) error {
 	}
 }
 
-func NewRedisJWTHandler(cmd redis.Cmdable) Handler {
-	return &RedisJWTHandler{
-		cmd: cmd,
-	}
-}
-func (h RedisJWTHandler) ExtractToken(ctx *gin.Context) string {
-	// 使用 JWT 进行校验
+func (h *RedisJWTHandler) ExtractToken(ctx *gin.Context) string {
 	tokenHeader := ctx.Request.Header.Get("Authorization")
-	segs := strings.Split(tokenHeader, " ")
-	if len(segs) != 2 {
+	segs := strings.SplitN(strings.TrimSpace(tokenHeader), " ", 2)
+	if len(segs) != 2 || !strings.EqualFold(segs[0], "Bearer") {
 		return ""
 	}
-	return segs[1]
+	return strings.TrimSpace(segs[1])
 }
 
-func (h RedisJWTHandler) SetLoginToken(ctx *gin.Context, uid int64) error {
+func (h *RedisJWTHandler) ParseAccessToken(tokenStr string) (UserClaims, error) {
+	var claims UserClaims
+	if tokenStr == "" {
+		return claims, errors.New("empty access token")
+	}
+	token, err := jwt.ParseWithClaims(tokenStr, &claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		}
+		return h.atKey, nil
+	})
+	if err != nil || token == nil || !token.Valid {
+		return claims, errors.New("invalid access token")
+	}
+	return claims, nil
+}
+
+func (h *RedisJWTHandler) ParseRefreshToken(tokenStr string) (RefreshClaims, error) {
+	var claims RefreshClaims
+	if tokenStr == "" {
+		return claims, errors.New("empty refresh token")
+	}
+	token, err := jwt.ParseWithClaims(tokenStr, &claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		}
+		return h.rtKey, nil
+	})
+	if err != nil || token == nil || !token.Valid {
+		return claims, errors.New("invalid refresh token")
+	}
+	return claims, nil
+}
+
+func (h *RedisJWTHandler) SetLoginToken(ctx *gin.Context, uid int64) error {
 	ssid := uuid.New().String()
-	err := h.SetJWTToken(ctx, uid, ssid)
-	if err != nil {
+	if err := h.SetJWTToken(ctx, uid, ssid); err != nil {
 		return err
 	}
-	err = h.setRefreshToken(ctx, uid, ssid)
-	return err
+	return h.setRefreshToken(ctx, uid, ssid)
 }
 
-func (h RedisJWTHandler) ClearToken(ctx *gin.Context) error {
+// RotateTokens 刷新时将旧 ssid 写入吊销名单并签发全新长短 Token，实现 refresh_token 一次性轮换。
+func (h *RedisJWTHandler) RotateTokens(ctx *gin.Context, uid int64, oldSsid string) error {
+	if oldSsid != "" && h.cmd != nil {
+		if err := h.cmd.Set(ctx, fmt.Sprintf("users:ssid:%s", oldSsid), "rotated", h.refreshTTL).Err(); err != nil {
+			return err
+		}
+	}
+	return h.SetLoginToken(ctx, uid)
+}
+
+func (h *RedisJWTHandler) ClearToken(ctx *gin.Context) error {
 	ctx.Header("x-jwt-token", "")
 	ctx.Header("x-refresh-token", "")
 
-	// 与 middleware/login_jwt.go 一致：键为 "users"，值为 UserClaims（值类型，非指针）
 	c, ok := ctx.Get("users")
 	if !ok {
-		ctx.String(http.StatusOK, "系统错误")
 		return fmt.Errorf("missing user claims in context")
 	}
 	claims, ok := c.(UserClaims)
 	if !ok {
-		ctx.String(http.StatusOK, "系统错误")
 		return fmt.Errorf("invalid user claims type in context")
 	}
-	err := h.cmd.Set(ctx, fmt.Sprintf("users:ssid:%s", claims.Ssid),
-		"", time.Hour*24*7).Err()
-	return err
+	return h.cmd.Set(ctx, fmt.Sprintf("users:ssid:%s", claims.Ssid),
+		"logout", h.refreshTTL).Err()
 }
 
-func (h RedisJWTHandler) CheckToken(ctx *gin.Context, ssid string) error {
-	val, err := h.cmd.Exists(ctx, fmt.Sprintf("users:ssid:%s", ssid)).Result()
-	switch err {
-	case redis.Nil:
-		return nil
-	case nil:
-		if val == 0 {
-			return nil
-		}
-		return errors.New("token无效")
-	default:
-		return err
-	}
-}
-
-func (h RedisJWTHandler) setRefreshToken(ctx *gin.Context,
-	uid int64, ssid string) error {
+func (h *RedisJWTHandler) setRefreshToken(ctx *gin.Context, uid int64, ssid string) error {
 	claims := RefreshClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute * 30)), // 测试用
-
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(h.refreshTTL)),
 		},
-		Uid:  uid,
-		Ssid: ssid,
+		Uid:       uid,
+		Ssid:      ssid,
+		UserAgent: ctx.Request.UserAgent(),
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS512, claims)
-	tokenStr, err := token.SignedString(RtKey)
-
+	tokenStr, err := token.SignedString(h.rtKey)
 	if err != nil {
-		ctx.String(http.StatusInternalServerError, "系统错误")
 		return err
 	}
-	// 将token设置到响应头中
 	ctx.Header("x-refresh-token", tokenStr)
 	return nil
 }
 
-func (h RedisJWTHandler) SetJWTToken(ctx *gin.Context, uid int64, ssid string) error {
+func (h *RedisJWTHandler) SetJWTToken(ctx *gin.Context, uid int64, ssid string) error {
 	claims := UserClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour * 24 * 7)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(h.accessTTL)),
 		},
 		Id:        uid,
 		UserAgent: ctx.Request.UserAgent(),
 		Ssid:      ssid,
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS512, claims)
-	tokenStr, err := token.SignedString(AtKey)
-
+	tokenStr, err := token.SignedString(h.atKey)
 	if err != nil {
-		ctx.String(http.StatusInternalServerError, "系统错误")
 		return err
 	}
-	// 将token设置到响应头中
 	ctx.Header("x-jwt-token", tokenStr)
 	return nil
 }

@@ -1,4 +1,4 @@
-﻿package web
+package web
 
 import (
 	"context"
@@ -48,7 +48,8 @@ func NewArticleHandler(svc service.ArticleService,
 	intrSvc intrv1.InteractiveServiceClient,
 	l logger.LoggerV1,
 	rankingRepo repository.RankingRepository,
-	followSvc followv1.FollowServiceClient) *ArticleHandler {
+	followSvc followv1.FollowServiceClient,
+	rewardSvc rewardv1.RewardServiceClient) *ArticleHandler {
 	return &ArticleHandler{
 		svc:         svc,
 		l:           l,
@@ -56,6 +57,7 @@ func NewArticleHandler(svc service.ArticleService,
 		intrSvc:     intrSvc,
 		rankingRepo: rankingRepo,
 		followSvc:   followSvc,
+		rewardSvc:   rewardSvc,
 	}
 }
 
@@ -458,19 +460,23 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
 		return
 	}
 
-	// 增加阅读计数。
-	go func() {
-		// 你都异步了，怎么还说有巨大的压力呢？
-		// 开一个 goroutine，异步去执行
-		_, er := a.intrSvc.IncrReadCnt(ctx, &intrv1.IncrReadCntRequest{
-			Biz: a.biz, BizId: art.Id,
-		})
-		if er != nil {
-			a.l.Error("增加阅读计数失败",
-				logger.Int64("aid", art.Id),
-				logger.Error(err))
-		}
-	}()
+	// 增加阅读计数：脱离 HTTP 请求取消生命周期（保留链路 Trace 值），并设置独立超时
+	reqBaseCtx := context.WithoutCancel(ctx.Request.Context())
+	aid := art.Id
+	if a.intrSvc != nil {
+		go func() {
+			rpcCtx, cancel := context.WithTimeout(reqBaseCtx, 3*time.Second)
+			defer cancel()
+			_, er := a.intrSvc.IncrReadCnt(rpcCtx, &intrv1.IncrReadCntRequest{
+				Biz: a.biz, BizId: aid,
+			})
+			if er != nil {
+				a.l.Error("增加阅读计数失败",
+					logger.Int64("aid", aid),
+					logger.Error(er))
+			}
+		}()
+	}
 
 	// ctx.Set("art", art)
 	intr := getResp.Intr
@@ -518,7 +524,7 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
 			Id:      art.Id,
 			Title:   art.Title,
 			Status:  art.Status.ToUint8(),
-			Content: art.Content,
+			Content: sanitizeArticleHTML(art.Content),
 			// 要把作者信息带出去
 			Author:     art.Author.Name,
 			AuthorId:   art.Author.Id,
@@ -601,6 +607,8 @@ func (h *ArticleHandler) Publish(ctx *gin.Context) {
 		h.l.Error("未发现用户的 session 信息")
 		return
 	}
+	req.Title = strings.TrimSpace(req.Title)
+	req.Content = sanitizeArticleHTML(req.Content)
 	startedAt := time.Now()
 	rt := currentModerationRuntimeInfo()
 	h.l.Info("审核配置快照",
@@ -716,8 +724,8 @@ func (h *ArticleHandler) Edit(ctx *gin.Context) {
 		h.l.Error("未发现用户的 session 信息")
 		return
 	}
-	// 检测输入，跳过这一步
-	// 调用 svc 的代码
+	req.Title = strings.TrimSpace(req.Title)
+	req.Content = sanitizeArticleHTML(req.Content)
 	id, err := h.svc.Save(ctx, req.toDomain(claims.Id))
 	if err != nil {
 		ctx.JSON(http.StatusOK, Result{
@@ -764,30 +772,34 @@ func (h *ArticleHandler) List(ctx *gin.Context, req ListReq, uc ijwt.UserClaims)
 }
 
 func (h *ArticleHandler) Reward(ctx *gin.Context, req RewardReq, uc ijwt.UserClaims) (ginx.Result, error) {
-	art, err := h.svc.GetPublishedById(ctx, req.Id, uc.Id)
-	if err != nil {
-		return ginx.Result{}, err
+	if req.Id <= 0 || req.Amount <= 0 {
+		return ginx.Result{Code: 4, Msg: "参数错误"}, nil
 	}
-	// 我要在这里实现打赏
-	// 拿到一个打赏的二维码
-	// 我不是直接调用支付，而是调用打赏
-	// 打赏什么东西，谁打赏，打赏多少钱？
-	resp, err := h.rewardSvc.PreReward(ctx, &rewardv1.PreRewardRequest{
-		Biz:   "article",
-		BizId: req.Id,
-		Uid:   uc.Id,
-		Amt:   req.Amount,
-		// 创作者是谁？
+	if h.rewardSvc == nil {
+		return ginx.Result{Code: 5, Msg: "打赏服务暂不可用"}, fmt.Errorf("reward service client is nil")
+	}
+	reqCtx := ctx.Request.Context()
+	art, err := h.svc.GetPublishedById(reqCtx, req.Id, uc.Id)
+	if err != nil {
+		return ginx.Result{Code: 5, Msg: "系统错误"}, err
+	}
+	rpcCtx, cancel := context.WithTimeout(reqCtx, 3*time.Second)
+	defer cancel()
+	resp, err := h.rewardSvc.PreReward(rpcCtx, &rewardv1.PreRewardRequest{
+		Biz:       "article",
+		BizId:     req.Id,
+		Uid:       uc.Id,
+		Amt:       req.Amount,
 		TargetUid: art.Author.Id,
-		// 这个地方用作者呢？还是用标题呢？
-		// 作者写得好
-		BizName: art.Title,
+		BizName:   art.Title,
 	})
+	if err != nil {
+		return ginx.Result{Code: 5, Msg: "打赏服务调用失败"}, err
+	}
 	return ginx.Result{
 		Data: map[string]any{
-			"codeURL": resp.CodeUrl,
-			// 代表的是这一次的打赏
-			"rid": resp.Rid,
+			"codeURL": resp.GetCodeUrl(),
+			"rid":     resp.GetRid(),
 		},
 	}, nil
 }

@@ -1,5 +1,6 @@
-﻿import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from "@/axios/axios";
+import { sanitizeRichHtml } from "@/utils/sanitizeHtml";
 import { Avatar, Button, Card, Divider, Input, List, Space, Tag, Typography, App, Popconfirm } from "antd";
 import { EyeOutlined, LikeOutlined, LikeFilled, StarOutlined, StarFilled, ArrowLeftOutlined, MessageOutlined, UserAddOutlined, UserDeleteOutlined, SendOutlined } from "@ant-design/icons";
 import { useRouter } from "next/router";
@@ -444,7 +445,7 @@ function Page() {
                             <div
                                 className="article-body"
                                 style={{ fontSize: 16, lineHeight: 1.95, color: '#262626' }}
-                                dangerouslySetInnerHTML={{ __html: data.content }}
+                                dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(data.content) }}
                             />
                         </Typography.Paragraph>
                     </Typography>

@@ -9,12 +9,26 @@ db:
 redis:
   addr: "localhost:6379"
 
-test: "hello,babc"
+app:
+  env: "dev" # dev | prod
+
+jwt:
+  # 生产环境请通过环境变量 WEBOOK_JWT_AT_KEY 与 WEBOOK_JWT_RT_KEY 注入高强度随机密钥
+  access_secret: ""
+  refresh_secret: ""
+  access_ttl_minutes: 30
+  refresh_ttl_hours: 168
 
 # 浏览器跨域：须包含前端页面的 Origin（与地址栏完全一致：协议+主机+端口），否则 OPTIONS 预检会 403。
 # GIN 访问日志里的客户端 IP 不是 Origin；以 Network → Request Headers 里的 Origin 为准。
 # 前端在默认 80 端口时 Origin 常无「:80」，与 http://IP:80 字符串不同；可写 http://IP:*（代码会同时放行无端口 Origin）或直接写 http://IP。
 web:
+  enable_debug_routes: false
+  ratelimit:
+    enable: true
+    global_rps: 300
+    code_per_minute: 5
+    publish_per_minute: 15
   cors_allow_origins:
     - "http://localhost:3000"
     - "http://127.0.0.1:3000"
@@ -47,6 +61,9 @@ grpc:
       secure: false
     search:
       name: "search"
+      secure: false
+    reward:
+      name: "reward"
       secure: false
 
 # 发布前内容审核（默认 local，仅敏感词兜底）

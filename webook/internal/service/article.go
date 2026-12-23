@@ -1,4 +1,4 @@
-﻿package service
+package service
 
 import (
 	"context"
@@ -47,28 +47,35 @@ func (a *articleService) GetPublishedById(ctx context.Context,
 	id, uid int64) (domain.Article, error) {
 	art, err := a.repo.GetPublishedById(ctx, id)
 	if err == nil {
-		go func() {
-			// 生产者也可以通过修改批量来提高性能
-			er := a.producer.ProduceReadEvent(ctx, article2.ReadEvent{
-				// 即便消费者要用 art 里面的数据
-				// 让它去查询，不要再 events 里面带
-				Uid: uid,
-				Aid: id,
-			})
-			if er != nil {
-				a.l.Error("记录阅读事件失败",
-					logger.Int64("art_id", id),
-					logger.Int64("uid", uid),
-					logger.Error(er))
-			}
-		}()
-		go func() {
-			// 改批量的做法
-			a.ch <- ReadInfo{
-				aid: id,
-				uid: uid,
-			}
-		}()
+		baseCtx := context.WithoutCancel(ctx)
+		if a.producer != nil {
+			go func() {
+				pubCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+				defer cancel()
+				// 生产者也可以通过修改批量来提高性能
+				er := a.producer.ProduceReadEvent(pubCtx, article2.ReadEvent{
+					// 即便消费者要用 art 里面的数据
+					// 让它去查询，不要再 events 里面带
+					Uid: uid,
+					Aid: id,
+				})
+				if er != nil {
+					a.l.Error("记录阅读事件失败",
+						logger.Int64("art_id", id),
+						logger.Int64("uid", uid),
+						logger.Error(er))
+				}
+			}()
+		}
+		// 仅在启用批量通道（NewArticleServiceV2）时投递，避免 ch == nil 时永久阻塞导致 Goroutine 泄漏
+		if a.ch != nil {
+			go func() {
+				select {
+				case a.ch <- ReadInfo{aid: id, uid: uid}:
+				case <-time.After(time.Second):
+				}
+			}()
+		}
 	}
 	return art, err
 }

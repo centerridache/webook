@@ -3,6 +3,7 @@ import { App, Button, Empty } from 'antd';
 import { ArrowRightOutlined, ReadOutlined } from '@ant-design/icons';
 import { useRouter } from 'next/router';
 import axios from '@/axios/axios';
+import { stripHtmlToText } from '@/utils/sanitizeHtml';
 import SiteShell from '@/components/site-shell';
 import WebookLoader from '@/components/webook-loader';
 
@@ -92,7 +93,7 @@ const SearchPage = () => {
                             </div>
                             <h3 className="wb-article-card__title">{item.title || `文章 #${item.id}`}</h3>
                             {item.content ? (
-                                <p className="wb-article-card__abstract">{item.content}</p>
+                                <p className="wb-article-card__abstract">{stripHtmlToText(item.content)}</p>
                             ) : null}
                             <span className="wb-featured-card__link" style={{ marginTop: 12 }}>
                                 查看详情 <ArrowRightOutlined />

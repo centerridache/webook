@@ -1,185 +1,122 @@
-﻿package main
+package main
 
 import (
-	"bytes"
 	"context"
-	"fmt"
+	"errors"
 	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
-	"github.com/webook-project/webook/webook/ioc"
 	"github.com/fsnotify/fsnotify"
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
+	"github.com/webook-project/webook/webook/ioc"
 	"go.uber.org/zap"
 )
 
 func main() {
-	//db := initDB()
-	//rdb := initRedis()
-	//u := initUser(db, rdb)
-	//server := initWebServer()
-	//
-	//u.RegisterRoutes(server)
-	// Run the application
-	//server := gin.Default()
-	initViperV1()
+	initViper()
 	initLogger()
-	closeFunc := ioc.InitOTEL()
+	closeOTEL := ioc.InitOTEL()
+	metricsSrv := initPrometheus()
 
-	initPrometheus()
-	keys := viper.AllKeys()
-	println("keys:", keys)
-	//settings := viper.AllSettings()
-	//fmt.Println("settings:", settings)
 	app := InitWebServer()
 	for _, c := range app.consumers {
-		err := c.Start()
-		if err != nil {
+		if err := c.Start(); err != nil {
 			panic(err)
 		}
 	}
-
 	app.cron.Start()
 
-	server := app.web
-	server.GET("/hello", func(ctx *gin.Context) {
+	app.web.GET("/hello", func(ctx *gin.Context) {
 		ctx.String(http.StatusOK, "hello world")
 	})
-	server.Run(":8080")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+
+	httpAddr := strings.TrimSpace(viper.GetString("web.addr"))
+	if httpAddr == "" {
+		httpAddr = ":8080"
+	}
+	httpSrv := &http.Server{
+		Addr:              httpAddr,
+		Handler:           app.web,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		zap.L().Info("webook HTTP gateway listening", zap.String("addr", httpAddr))
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			zap.L().Fatal("HTTP server exited unexpectedly", zap.Error(err))
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+	zap.L().Info("shutting down webook gateway...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	closeFunc(ctx)
-	ctx = app.cron.Stop()
-	// 可以考虑超时强制退出,防止有些任务执行时间过长
-	tm := time.NewTimer(time.Minute * 10)
+
+	_ = httpSrv.Shutdown(shutdownCtx)
+	if metricsSrv != nil {
+		_ = metricsSrv.Shutdown(shutdownCtx)
+	}
+	closeOTEL(shutdownCtx)
+
+	cronCtx := app.cron.Stop()
 	select {
-	case <-tm.C:
-	case <-ctx.Done():
+	case <-cronCtx.Done():
+	case <-time.After(30 * time.Second):
 	}
 }
 
 func initLogger() {
-	logger, err := zap.NewDevelopment()
+	var (
+		logger *zap.Logger
+		err    error
+	)
+	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("WEBOOK_ENV")), "prod") {
+		logger, err = zap.NewProduction()
+	} else {
+		logger, err = zap.NewDevelopment()
+	}
 	if err != nil {
 		panic(err)
 	}
 	zap.ReplaceGlobals(logger)
-	zap.L().Info("hello")
 }
 
 func initViper() {
-	viper.SetDefault("db.dsn",
-		"root:root@tcp(localhost:3306)/mysql")
-	// 读取的文件名字叫做 dev
-	viper.SetConfigName("dev")
-	// 读取的类型是 yaml 文件
-	viper.SetConfigType("yaml")
-	// 在当前目录的 config 子目录下
-	viper.AddConfigPath("config")
-	err := viper.ReadInConfig()
-	if err != nil {
-		panic(err)
-	}
-}
-
-func initViperV1() {
-	cfile := pflag.String("config",
-		"config/dev.yaml", "配置文件路径")
+	cfile := pflag.String("config", "config/dev.yaml", "配置文件路径")
 	pflag.Parse()
-	// 直接指定文件路径
 	viper.SetConfigFile(*cfile)
-	// 实时监听配置变更
 	viper.WatchConfig()
 	viper.OnConfigChange(func(e fsnotify.Event) {
-		fmt.Println("config file changed:", e.Name, e.Op)
-		fmt.Println(viper.GetString("db.dsn"))
+		zap.L().Info("config file changed", zap.String("file", e.Name), zap.String("op", e.Op.String()))
 	})
-	err := viper.ReadInConfig()
-	if err != nil {
+	if err := viper.ReadInConfig(); err != nil {
 		panic(err)
 	}
 }
 
-func initViperReader() {
-	cfg := `
-db:
-  dsn: "root:root@tcp(localhost:13316)/webook"
-
-redis:
-  addr: "localhost:6379"
-`
-	// 读取的类型是 yaml 文件
-	viper.SetConfigType("yaml")
-	err := viper.ReadConfig(bytes.NewReader([]byte(cfg)))
-	if err != nil {
-		panic(err)
+func initPrometheus() *http.Server {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+	srv := &http.Server{
+		Addr:              ":8081",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
-}
-
-func initViperV2() {
-	cfile := pflag.String("config",
-		"config/config.yaml", "配置文件路径")
-	pflag.Parse()
-	// 直接指定文件路径
-	viper.SetConfigFile(*cfile)
-	err := viper.ReadInConfig()
-	if err != nil {
-		panic(err)
-	}
-}
-
-func initViperV2Watch() {
-	cfile := pflag.String("config",
-		"config/config.yaml", "配置文件路径")
-	pflag.Parse()
-	// 直接指定文件路径
-	viper.SetConfigFile(*cfile)
-	viper.WatchConfig()
-	viper.OnConfigChange(func(in fsnotify.Event) {
-		fmt.Println(in.Name, in.Op)
-	})
-	err := viper.ReadInConfig()
-	if err != nil {
-		panic(err)
-	}
-}
-
-func initViperV3Remote() {
-	err := viper.AddRemoteProvider("etcd3",
-		"http://127.0.0.1:12379", "/webook")
-	if err != nil {
-		panic(err)
-	}
-	viper.SetConfigType("yaml")
-	err = viper.ReadRemoteConfig()
-	if err != nil {
-		panic(err)
-	}
-	viper.OnConfigChange(func(in fsnotify.Event) {
-		fmt.Println(in.Name, in.Op)
-	})
-	err = viper.ReadRemoteConfig()
-	if err != nil {
-		panic(err)
-	}
-	//go func() {
-	//	for {
-	//		err = viper.WatchRemoteConfig()
-	//		if err != nil {
-	//			fmt.Println(err)
-	//			return
-	//		}
-	//		time.Sleep(time.Second) // 睡个一秒钟
-	//	}
-	//}()
-}
-
-func initPrometheus() {
 	go func() {
-		http.Handle("/metrics", promhttp.Handler())
-		http.ListenAndServe(":8081", nil)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			zap.L().Error("prometheus metrics server failed", zap.Error(err))
+		}
 	}()
+	return srv
 }

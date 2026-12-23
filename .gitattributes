@@ -1,2 +1,9 @@
-# Shell scripts must use LF so Linux/bash on servers do not see ^M (CRLF).
+* text=auto eol=lf
 *.sh text eol=lf
+*.go text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.sql text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.ps1 text eol=crlf

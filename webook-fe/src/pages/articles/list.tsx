@@ -1,9 +1,10 @@
-﻿import { EditOutlined, EyeOutlined, PlusOutlined, FileTextOutlined } from '@ant-design/icons';
+import { EditOutlined, EyeOutlined, PlusOutlined, FileTextOutlined } from '@ant-design/icons';
 import { ProList } from '@ant-design/pro-components';
 import { Button, Tag, Empty, App, Popconfirm, Typography, Space } from 'antd';
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import axios from '@/axios/axios';
+import { stripHtmlToText } from '@/utils/sanitizeHtml';
 import { useRouter } from 'next/router';
 import SiteShell from '@/components/site-shell';
 import WebookLoader from '@/components/webook-loader';
@@ -189,10 +190,9 @@ const ArticleList = () => {
                                             {record.utime ? <>更新 {record.utime}</> : null}
                                         </Typography.Paragraph>
                                     ) : null}
-                                    <div
-                                        className="list-article-abstract webook-list-abstract-box"
-                                        dangerouslySetInnerHTML={{ __html: record.abstract }}
-                                    />
+                                    <div className="list-article-abstract webook-list-abstract-box">
+                                        {stripHtmlToText(record.abstract) || '暂无摘要'}
+                                    </div>
                                 </div>
                             ),
                         },
