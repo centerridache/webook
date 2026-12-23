@@ -20,12 +20,12 @@ import (
 func TestS3(t *testing.T) {
 	// 腾讯云中对标 s3 和 OSS 的产品叫做 COS
 	cosId, ok := os.LookupEnv("COS_APP_ID")
-	if !ok {
-		panic("没有找到环境变量 COS_APP_ID ")
+	if !ok || cosId == "" {
+		t.Skip("未配置 COS_APP_ID，跳过对象存储手动测试")
 	}
 	cosKey, ok := os.LookupEnv("COS_APP_SECRET")
-	if !ok {
-		panic("没有找到环境变量 COS_APP_SECRET")
+	if !ok || cosKey == "" {
+		t.Skip("未配置 COS_APP_SECRET，跳过对象存储手动测试")
 	}
 	sess, err := session.NewSession(&aws.Config{
 		Credentials: credentials.NewStaticCredentials(cosId, cosKey, ""),

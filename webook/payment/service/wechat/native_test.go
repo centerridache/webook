@@ -1,4 +1,4 @@
-﻿package wechat
+package wechat
 
 import (
 	"context"
@@ -36,7 +36,7 @@ func TestNativeService_Prepay(t *testing.T) {
 	nativeSvc := &native.NativeApiService{
 		Client: client,
 	}
-	svc := NewNativePaymentService(nativeSvc, nil, logger.NewNoOpLogger(), appid, mchID)
+	svc := NewNativePaymentService(nativeSvc, nil, nil, logger.NewNoOpLogger(), appid, mchID)
 	codeUrl, err := svc.Prepay(ctx, domain.Payment{
 		Amt: domain.Amount{
 			Currency: "CNY",

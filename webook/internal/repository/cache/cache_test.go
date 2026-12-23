@@ -1,4 +1,4 @@
-﻿package cache
+package cache
 
 import (
 	"context"
@@ -12,12 +12,14 @@ import (
 )
 
 func TestCache_Set(t *testing.T) {
-	// 测试set
 	client := redis.NewClient(&redis.Options{
-		Addr:     "localhost:6379", // Redis 服务器地址
-		Password: "",               // Redis 访问密码，如果没有则留空
-		DB:       0,                // 选择的数据库
+		Addr:     "localhost:6379",
+		Password: "",
+		DB:       0,
 	})
+	if err := client.Ping(context.Background()).Err(); err != nil {
+		t.Skip("本地未启动 Redis，跳过集成缓存测试:", err)
+	}
 	cacheService := cache2.NewRedisInteractiveCache(client)
 	biz := "article"
 	// 测试没有该元素会自动创建

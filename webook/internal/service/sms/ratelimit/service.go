@@ -1,4 +1,4 @@
-﻿package ratelimit
+package ratelimit
 
 import (
 	"context"
@@ -23,7 +23,7 @@ func NewService(svc sms.Service, limiter ratelimit.Limiter) sms.Service {
 }
 
 func (s RateLimitSMSService) Send(ctx context.Context, tpl string, args []string, numbers ...string) error {
-	limited, err := s.limiter.Limited(ctx, "sms:tencent")
+	limited, err := s.limiter.Limit(ctx, "sms:tencent")
 	if err != nil {
 		// 系统错误
 		// 可以限流：保守策略，下游很坑的时候可以

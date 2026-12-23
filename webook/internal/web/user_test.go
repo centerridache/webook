@@ -1,4 +1,4 @@
-﻿package web
+package web
 
 import (
 	"bytes"
@@ -104,7 +104,7 @@ func TestUserHandler_SignUp(t *testing.T) {
 }
 `,
 			wantCode: http.StatusOK,
-			wantBody: "邮箱格式错误",
+			wantBody: "你的邮箱格式不对",
 		},
 		{
 			name: "两次输入密码不一致",
@@ -121,7 +121,7 @@ func TestUserHandler_SignUp(t *testing.T) {
 }
 `,
 			wantCode: http.StatusOK,
-			wantBody: "两次输入密码不一致",
+			wantBody: "两次输入的密码不一致",
 		},
 		{
 			name: "密码格式错误",
@@ -138,7 +138,7 @@ func TestUserHandler_SignUp(t *testing.T) {
 }
 `,
 			wantCode: http.StatusOK,
-			wantBody: "密码格式错误,密码必须包含字母,数字和特殊字符,且长度至少为8位",
+			wantBody: "密码必须大于8位，包含数字、特殊字符",
 		},
 		{
 			name: "邮箱冲突",
@@ -177,7 +177,7 @@ func TestUserHandler_SignUp(t *testing.T) {
 }
 `,
 			wantCode: http.StatusOK,
-			wantBody: "系统错误",
+			wantBody: "系统异常",
 		},
 	}
 

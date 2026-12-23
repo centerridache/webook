@@ -92,7 +92,7 @@ func (a *ArticleEventHandler) FindFeedEvents(ctx context.Context, uid, timestamp
 	dedup := make([]domain.FeedEvent, 0, len(events))
 	seenAid := make(map[string]struct{}, len(events))
 	for _, ev := range events {
-		aid, _ := ev.Ext.Get("aid")
+		aid, _ := ev.Ext.Get("aid").AsString()
 		if aid != "" {
 			if _, ok := seenAid[aid]; ok {
 				continue
