@@ -67,6 +67,8 @@ func InitWebServer() *App {
 	feedProducer := feedevt.NewKafkaFeedProducer(syncProducer)
 	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, rankingRepository, followServiceClient, rewardServiceClient)
 	articleHandler.SetFeedProducer(feedProducer)
+	seenStore := cache.NewRedisRecommendSeenStore(cmdable)
+	articleHandler.SetSeenStore(seenStore)
 	commentHandler := web.NewCommentHandler(commentServiceClient, userService)
 	searchHandler := web.NewSearchHandler(searchServiceClient)
 	aiNewsDigestHandler := web.NewAiNewsDigestHandler(db)

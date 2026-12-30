@@ -227,8 +227,17 @@ function Page() {
         commentsRef.current = comments;
     }, [comments]);
 
+    const ensureLoggedInForAction = () => {
+        if (typeof window !== 'undefined' && !localStorage.getItem('token')) {
+            messageRef.current.info('请先登录后再参与点赞、收藏或评论互动');
+            router.push('/users/login');
+            return false;
+        }
+        return true;
+    };
+
     const like = () => {
-        if (!data || !artID) return;
+        if (!data || !artID || !ensureLoggedInForAction()) return;
         axios.post('/articles/pub/like', { id: parseInt(artID, 10), like: !data.liked })
             .then((res) => {
                 if (res.data?.code === 0) {
@@ -246,7 +255,7 @@ function Page() {
     };
 
     const collect = () => {
-        if (!data || !artID) return;
+        if (!data || !artID || !ensureLoggedInForAction()) return;
         const api = data.collected ? '/articles/pub/cancel_collect' : '/articles/pub/collect';
         axios.post(api, { id: parseInt(artID, 10), cid: 0 })
             .then((res) => {
@@ -266,7 +275,7 @@ function Page() {
     };
 
     const followAuthor = () => {
-        if (!data) return;
+        if (!data || !ensureLoggedInForAction()) return;
         if (!data.authorId || data.authorId <= 0) return;
         const api = data.followed ? '/articles/pub/cancel_follow' : '/articles/pub/follow';
         axios.post(api, { id: data.authorId })
@@ -282,7 +291,7 @@ function Page() {
     };
 
     const submitComment = () => {
-        if (!artID) return;
+        if (!artID || !ensureLoggedInForAction()) return;
         const content = commentText.trim();
         if (!content) {
             messageRef.current.warning('请输入评论内容');
@@ -451,12 +460,17 @@ function Page() {
                         </Typography.Title>
                         <Space size={12} wrap className="article-view-meta">
                             {data.authorId > 0 ? (
-                                <a
+                                <span
+                                    role="button"
+                                    tabIndex={0}
                                     onClick={() => router.push(`/authors/view?id=${data.authorId}`)}
-                                    style={{ cursor: 'pointer', fontWeight: 500 }}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') router.push(`/authors/view?id=${data.authorId}`);
+                                    }}
+                                    style={{ cursor: 'pointer', fontWeight: 500, color: '#4f46e5' }}
                                 >
                                     作者：{data.author || `创作者 #${data.authorId}`}
-                                </a>
+                                </span>
                             ) : (
                                 <span>作者：{data.author || '匿名'}</span>
                             )}

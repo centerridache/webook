@@ -3,15 +3,17 @@ package middleware
 import (
 	"encoding/gob"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 )
 
-// JWT 登录校验中间件
+// JWT 登录校验中间件（支持公开只读路由 + 可选登录态注入）
 type loginJWTMiddlewareBuilder struct {
-	paths []string
+	paths       []string
+	getPrefixes []string
 	ijwt.Handler
 }
 
@@ -26,27 +28,59 @@ func (l *loginJWTMiddlewareBuilder) IgnorePaths(path string) *loginJWTMiddleware
 	return l
 }
 
+// IgnoreGETPrefix 放行指定前缀的只读 GET 请求（如 /articles/pub/:id），同时保持同组下的 POST 点赞/收藏/打赏严格受鉴权保护。
+func (l *loginJWTMiddlewareBuilder) IgnoreGETPrefix(prefix string) *loginJWTMiddlewareBuilder {
+	l.getPrefixes = append(l.getPrefixes, prefix)
+	return l
+}
+
+func (l *loginJWTMiddlewareBuilder) tryPopulateOptionalUser(ctx *gin.Context) {
+	if l.Handler == nil {
+		return
+	}
+	tokenStr := l.ExtractToken(ctx)
+	if tokenStr == "" {
+		return
+	}
+	claims, err := l.ParseAccessToken(tokenStr)
+	if err != nil || claims.Id <= 0 {
+		return
+	}
+	if claims.UserAgent != ctx.Request.UserAgent() {
+		return
+	}
+	if l.CheckSession(ctx, claims.Ssid) != nil {
+		return
+	}
+	ctx.Set("users", claims)
+}
+
+func (l *loginJWTMiddlewareBuilder) isPublicRoute(ctx *gin.Context) bool {
+	reqPath := ctx.Request.URL.Path
+	for _, path := range l.paths {
+		if reqPath == path {
+			return true
+		}
+	}
+	if ctx.Request.Method == http.MethodGet {
+		for _, prefix := range l.getPrefixes {
+			if prefix != "" && strings.HasPrefix(reqPath, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (l *loginJWTMiddlewareBuilder) Build() gin.HandlerFunc {
 	gob.Register(time.Now())
 	return func(ctx *gin.Context) {
 		if ctx.Request.Method == http.MethodOptions {
 			return
 		}
-		for _, path := range l.paths {
-			if ctx.Request.URL.Path == path {
-				// 公开路由允许匿名访问；若请求携带了合法 AccessToken，则顺带注入身份以便展示“已关注”等个性化状态。
-				if l.Handler != nil {
-					if tokenStr := l.ExtractToken(ctx); tokenStr != "" {
-						if claims, err := l.ParseAccessToken(tokenStr); err == nil &&
-							claims.Id > 0 &&
-							claims.UserAgent == ctx.Request.UserAgent() &&
-							l.CheckSession(ctx, claims.Ssid) == nil {
-							ctx.Set("users", claims)
-						}
-					}
-				}
-				return
-			}
+		if l.isPublicRoute(ctx) {
+			l.tryPopulateOptionalUser(ctx)
+			return
 		}
 		tokenStr := l.ExtractToken(ctx)
 		claims, err := l.ParseAccessToken(tokenStr)

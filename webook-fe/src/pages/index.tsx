@@ -9,6 +9,7 @@ import {
     HeartOutlined,
     LikeOutlined,
     PlusOutlined,
+    ReloadOutlined,
     TeamOutlined,
     UserAddOutlined,
 } from '@ant-design/icons';
@@ -86,24 +87,34 @@ const HomePage = () => {
     const [digestLoading, setDigestLoading] = useState(false);
     const [digest, setDigest] = useState<DigestPayload | null>(null);
 
+    const fetchRecommendations = useCallback(
+        (showToast = false) => {
+            setLoading(true);
+            return axios
+                .post('/articles/recommend', { offset: 0, limit: 12 })
+                .then((res) => {
+                    const list = (res.data?.data ?? []) as ArticleItem[];
+                    setArticles(
+                        list.map((a) => ({
+                            ...a,
+                            ctime: formatServerDateTimeForDisplay(a.ctime),
+                            utime: formatServerDateTimeForDisplay(a.utime),
+                        })),
+                    );
+                    if (showToast) {
+                        message.success('已为你优先刷新未读推荐内容');
+                    }
+                })
+                .catch(() => message.error('加载推荐文章失败'))
+                .finally(() => setLoading(false));
+        },
+        [message],
+    );
+
     useEffect(() => {
-        setLoading(true);
         setDigestLoading(true);
 
-        const rec = axios
-            .post('/articles/recommend', { offset: 0, limit: 30 })
-            .then((res) => {
-                const list = (res.data?.data ?? []) as ArticleItem[];
-                setArticles(
-                    list.map((a) => ({
-                        ...a,
-                        ctime: formatServerDateTimeForDisplay(a.ctime),
-                        utime: formatServerDateTimeForDisplay(a.utime),
-                    })),
-                );
-            })
-            .catch(() => message.error('加载推荐文章失败'))
-            .finally(() => setLoading(false));
+        const rec = fetchRecommendations(false);
 
         const dig = axios
             .get('/digest/ai-news')
@@ -115,7 +126,7 @@ const HomePage = () => {
             .finally(() => setDigestLoading(false));
 
         void Promise.allSettled([rec, dig]);
-    }, [message]);
+    }, [fetchRecommendations]);
 
     const loadFeedStream = useCallback(
         async (mode: 'following' | 'notice', cursorTs: number, append: boolean) => {
@@ -161,9 +172,17 @@ const HomePage = () => {
         [message],
     );
 
+    const [isAnonymousFeed, setIsAnonymousFeed] = useState(false);
+
     const handleSwitchTab = (tab: FeedTabMode) => {
         setActiveTab(tab);
         if (tab === 'following' || tab === 'notice') {
+            if (typeof window !== 'undefined' && !localStorage.getItem('token')) {
+                setIsAnonymousFeed(true);
+                setFeedItems([]);
+                return;
+            }
+            setIsAnonymousFeed(false);
             setFeedItems([]);
             setFeedCursor(0);
             void loadFeedStream(tab, 0, false);
@@ -254,8 +273,21 @@ const HomePage = () => {
                                         : '谁赞了你的文章或新关注了你'}
                                 </p>
                             </div>
-                            {activeTab === 'recommend' && !loading && articles.length > 0 ? (
-                                <span className="wb-pill wb-pill--brand">{articles.length} 篇</span>
+                            {activeTab === 'recommend' ? (
+                                <Space size={8}>
+                                    <Button
+                                        size="small"
+                                        shape="round"
+                                        icon={<ReloadOutlined />}
+                                        loading={loading}
+                                        onClick={() => void fetchRecommendations(true)}
+                                    >
+                                        换一批
+                                    </Button>
+                                    {!loading && articles.length > 0 ? (
+                                        <span className="wb-pill wb-pill--brand">{articles.length} 篇</span>
+                                    ) : null}
+                                </Space>
                             ) : null}
                         </header>
 
@@ -339,6 +371,18 @@ const HomePage = () => {
                                     </div>
                                 </>
                             )
+                        ) : isAnonymousFeed ? (
+                            <div className="wb-state-box">
+                                <Empty description="登录后即可查看关注创作者的最新动态与互动提醒">
+                                    <Button
+                                        type="primary"
+                                        shape="round"
+                                        onClick={() => router.push('/users/login')}
+                                    >
+                                        去登录
+                                    </Button>
+                                </Empty>
+                            </div>
                         ) : feedLoading ? (
                             <div className="wb-state-box">
                                 <WebookLoader centered />

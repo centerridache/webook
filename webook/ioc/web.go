@@ -134,7 +134,12 @@ func InitMiddlewares(
 		IgnorePaths("/digest/ai-news").
 		IgnorePaths("/authors/profile").
 		IgnorePaths("/authors/articles").
-		IgnorePaths("/tags/biz")
+		IgnorePaths("/tags/biz").
+		IgnorePaths("/articles/recommend").
+		IgnorePaths("/comments/list").
+		IgnorePaths("/comments/replies").
+		IgnorePaths("/search").
+		IgnoreGETPrefix("/articles/pub/")
 	if viper.GetBool("web.enable_debug_routes") {
 		jwtBuilder.IgnorePaths("/test/metric")
 	}
@@ -161,7 +166,7 @@ func corsHdl() gin.HandlerFunc {
 		AllowWildcard:    allowWildcard,
 		AllowOriginFunc:  corsAllowOriginFuncImplicitPort(origins),
 		AllowMethods:     []string{"POST", "GET", "OPTIONS", "PUT", "DELETE"},
-		AllowHeaders:     []string{"Content-Type", "AccessToken", "X-CSRF-Token", "Authorization", "Token"},
+		AllowHeaders:     []string{"Content-Type", "AccessToken", "X-CSRF-Token", "Authorization", "Token", "X-Visitor-Id"},
 		ExposeHeaders:    []string{"x-jwt-token", "x-refresh-token"},
 		AllowCredentials: true,
 		MaxAge:           12 * time.Hour,

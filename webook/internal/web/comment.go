@@ -1,4 +1,4 @@
-﻿package web
+package web
 
 import (
 	"context"
@@ -28,13 +28,13 @@ func NewCommentHandler(client commentv1.CommentServiceClient, userSvc service.Us
 
 func (h *CommentHandler) RegisterRoutes(server *gin.Engine) {
 	g := server.Group("/comments")
-	g.POST("/list", ginx.WrapBodyAndToken[CommentListReq, ijwt.UserClaims](h.List))
-	g.POST("/replies", ginx.WrapBodyAndToken[CommentRepliesReq, ijwt.UserClaims](h.Replies))
+	g.POST("/list", ginx.WrapBodyV1[CommentListReq](h.List))
+	g.POST("/replies", ginx.WrapBodyV1[CommentRepliesReq](h.Replies))
 	g.POST("/create", ginx.WrapBodyAndToken[CreateCommentReq, ijwt.UserClaims](h.Create))
 	g.POST("/delete", ginx.WrapBodyAndToken[DeleteCommentReq, ijwt.UserClaims](h.Delete))
 }
 
-func (h *CommentHandler) List(ctx *gin.Context, req CommentListReq, _ ijwt.UserClaims) (ginx.Result, error) {
+func (h *CommentHandler) List(ctx *gin.Context, req CommentListReq) (ginx.Result, error) {
 	rpcCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	resp, err := h.client.GetCommentList(rpcCtx, &commentv1.CommentListRequest{
@@ -51,7 +51,7 @@ func (h *CommentHandler) List(ctx *gin.Context, req CommentListReq, _ ijwt.UserC
 	return ginx.Result{Data: data}, nil
 }
 
-func (h *CommentHandler) Replies(ctx *gin.Context, req CommentRepliesReq, _ ijwt.UserClaims) (ginx.Result, error) {
+func (h *CommentHandler) Replies(ctx *gin.Context, req CommentRepliesReq) (ginx.Result, error) {
 	rpcCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	resp, err := h.client.GetMoreReplies(rpcCtx, &commentv1.GetMoreRepliesRequest{

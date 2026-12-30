@@ -68,6 +68,7 @@ func InitWebServer() *App {
 		cache.NewRedisUserCache,
 		cache.NewRedisCodeCache,
 		cache.NewRedisArticleCache,
+		cache.NewRedisRecommendSeenStore,
 
 		repository.NewCachedUserRepository,
 		repository.NewCachedCodeRepository,

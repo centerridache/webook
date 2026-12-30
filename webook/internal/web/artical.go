@@ -16,6 +16,7 @@ import (
 	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
 	"github.com/webook-project/webook/webook/internal/domain"
 	"github.com/webook-project/webook/webook/internal/repository"
+	"github.com/webook-project/webook/webook/internal/repository/cache"
 	"github.com/webook-project/webook/webook/internal/service"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/pkg/ginx"
@@ -42,12 +43,31 @@ type ArticleHandler struct {
 	followSvc    followv1.FollowServiceClient
 	rankingRepo  repository.RankingRepository
 	feedProducer feedevt.Producer
+	seenStore    cache.RecommendSeenStore
 	biz          string
 }
 
 // SetFeedProducer 注入可选的 Feed 事件生产者（保持构造函数向后兼容既有单元测试）。
 func (h *ArticleHandler) SetFeedProducer(p feedevt.Producer) {
 	h.feedProducer = p
+}
+
+// SetSeenStore 注入推荐流 Redis 已读/已曝光去重存储。
+func (h *ArticleHandler) SetSeenStore(store cache.RecommendSeenStore) {
+	h.seenStore = store
+}
+
+func recommendActorKey(ctx *gin.Context, viewerID int64) string {
+	if viewerID > 0 {
+		return fmt.Sprintf("u:%d", viewerID)
+	}
+	if vid := strings.TrimSpace(ctx.GetHeader("X-Visitor-Id")); vid != "" && len(vid) <= 64 {
+		return "v:" + vid
+	}
+	if ip := strings.TrimSpace(ctx.ClientIP()); ip != "" {
+		return "ip:" + ip
+	}
+	return "anon:guest"
 }
 
 func NewArticleHandler(svc service.ArticleService,
@@ -100,7 +120,7 @@ func (h *ArticleHandler) RegisterRoutes(server *gin.Engine) {
 	g.POST("/list",
 		ginx.WrapBodyAndToken[ListReq, ijwt.UserClaims](h.List))
 	g.POST("/recommend",
-		ginx.WrapBodyAndToken[ListReq, ijwt.UserClaims](h.Recommend))
+		ginx.WrapBodyV1[ListReq](h.Recommend))
 	g.GET("/detail/:id", ginx.WrapToken[ijwt.UserClaims](h.Detail))
 
 	pub := g.Group("/pub")
@@ -137,12 +157,14 @@ func (h *ArticleHandler) RegisterRoutes(server *gin.Engine) {
 		ijwt.UserClaims](h.Reward))
 }
 
-func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserClaims) (ginx.Result, error) {
+func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq) (ginx.Result, error) {
 	limit := req.Limit
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
 
+	viewerID := optionalViewerID(ctx)
+	actorKey := recommendActorKey(ctx, viewerID)
 	reqCtx := ctx.Request.Context()
 
 	// ---- 多路召回（并发） ----
@@ -166,20 +188,24 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
-			h.l.Error("读取热榜失败", logger.Error(err))
-			return nil // 热榜失败不中断流程
+			logger.WithCtx(spanCtx, h.l).Error("读取热榜失败", logger.Error(err))
+			return nil
 		}
 		hotArts = arts
 		span.SetAttributes(attribute.Int("articles", len(arts)))
 		return nil
 	})
 
-	// 召回2：最新发布（探索池）
+	// 召回2：最新发布（探索池，扩大召回窗口以便曝光去重后仍有充足候选）
 	eg.Go(func() error {
+		recallSize := limit * 5
+		if recallSize < 60 {
+			recallSize = 60
+		}
 		spanCtx, span := articleTracer.Start(egCtx, "recommend.recall.latest",
-			trace.WithAttributes(attribute.Int("limit", limit*4)))
+			trace.WithAttributes(attribute.Int("limit", recallSize)))
 		defer span.End()
-		arts, err := h.svc.ListPub(spanCtx, time.Now(), 0, limit*4)
+		arts, err := h.svc.ListPub(spanCtx, time.Now(), 0, recallSize)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -190,24 +216,24 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 		return nil
 	})
 
-	// 召回3：获取当前用户的关注列表，用于打加分
+	// 召回3：已登录用户拉取关注列表用于关注加权；匿名访客自动跳过
 	eg.Go(func() error {
-		spanCtx, span := articleTracer.Start(egCtx, "recommend.recall.follow",
-			trace.WithAttributes(attribute.Int64("uid", uc.Id)))
-		defer span.End()
-		if h.followSvc == nil {
+		if viewerID <= 0 || h.followSvc == nil {
 			return nil
 		}
+		spanCtx, span := articleTracer.Start(egCtx, "recommend.recall.follow",
+			trace.WithAttributes(attribute.Int64("uid", viewerID)))
+		defer span.End()
 		resp, err := h.followSvc.GetFollowee(spanCtx, &followv1.GetFolloweeRequest{
-			Follower: uc.Id,
+			Follower: viewerID,
 			Offset:   0,
 			Limit:    500,
 		})
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
-			h.l.Error("获取关注列表失败", logger.Error(err))
-			return nil // 关注失败不中断流程
+			logger.WithCtx(spanCtx, h.l).Warn("获取关注列表失败，降级为无关注加权", logger.Error(err))
+			return nil
 		}
 		for _, r := range resp.GetFollowRelations() {
 			followeeSet[r.Followee] = struct{}{}
@@ -223,7 +249,6 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 	_, mergeSpan := articleTracer.Start(reqCtx, "recommend.merge")
 	defer mergeSpan.End()
 
-	// ---- 去重合并：热榜优先入 map（允许包含自己发布的文章） ----
 	dedup := make(map[int64]domain.Article, len(hotArts)+len(latestArts))
 	for _, art := range hotArts {
 		if art.Status != domain.ArticleStatusPublished {
@@ -251,21 +276,39 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 	}
 	mergeSpan.SetAttributes(attribute.Int("candidates", len(ids)))
 
-	// ---- 批量获取互动数据（GetByIds 不含 uid，不返回 liked/collected） ----
-	intrCtx, intrSpan := articleTracer.Start(reqCtx, "recommend.intr.GetByIds",
-		trace.WithAttributes(attribute.Int("ids", len(ids))))
-	defer intrSpan.End()
-	intrResp, err := h.intrSvc.GetByIds(intrCtx, &intrv1.GetByIdsRequest{
-		Biz: h.biz,
-		Ids: ids,
-	})
-	if err != nil {
-		intrSpan.RecordError(err)
-		intrSpan.SetStatus(codes.Error, err.Error())
-		return ginx.Result{Code: 5, Msg: "系统错误"}, err
+	// ---- 批量获取互动数据（容错降级：interactive 异常时不阻断首页推荐） ----
+	intrMap := make(map[int64]*intrv1.Interactive, len(ids))
+	if h.intrSvc != nil {
+		intrCtx, intrSpan := articleTracer.Start(reqCtx, "recommend.intr.GetByIds",
+			trace.WithAttributes(attribute.Int("ids", len(ids))))
+		intrResp, iErr := h.intrSvc.GetByIds(intrCtx, &intrv1.GetByIdsRequest{
+			Biz: h.biz,
+			Ids: ids,
+		})
+		if iErr != nil {
+			intrSpan.RecordError(iErr)
+			intrSpan.SetStatus(codes.Error, iErr.Error())
+			logger.WithCtx(intrCtx, h.l).Warn("推荐流获取互动计数失败，降级按时间热度推荐", logger.Error(iErr))
+		} else if intrResp != nil {
+			intrMap = intrResp.GetIntrs()
+		}
+		intrSpan.End()
 	}
 
-	// ---- 打分排序 ----
+	// ---- 查询 Redis 已读 / 已曝光集合（Seen Filter） ----
+	var seenMap map[int64]bool
+	if h.seenStore != nil {
+		sCtx, sSpan := articleTracer.Start(reqCtx, "recommend.seen_filter")
+		var sErr error
+		seenMap, sErr = h.seenStore.FilterSeen(sCtx, actorKey, ids)
+		if sErr != nil {
+			logger.WithCtx(sCtx, h.l).Warn("读取推荐曝光历史失败，跳过已读降权", logger.Error(sErr))
+		}
+		sSpan.SetAttributes(attribute.Int("seen_hits", len(seenMap)))
+		sSpan.End()
+	}
+
+	// ---- 打分排序与未读优先分层 ----
 	_, rankSpan := articleTracer.Start(reqCtx, "recommend.rank",
 		trace.WithAttributes(attribute.Int("limit", limit)))
 	defer rankSpan.End()
@@ -275,47 +318,99 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq, uc ijwt.UserCl
 		intr  *intrv1.Interactive
 		score float64
 	}
-	scored := make([]scoredArticle, 0, len(articles))
+	unseen := make([]scoredArticle, 0, len(articles))
+	seen := make([]scoredArticle, 0, len(articles))
+
 	for _, art := range articles {
 		ageHours := time.Since(art.Utime).Hours()
 		if ageHours < 0 {
 			ageHours = 0
 		}
-		// 时间衰减：72h 半衰期
 		freshness := math.Exp(-ageHours / 72)
 
 		var hotness float64
-		intr, hasIntr := intrResp.Intrs[art.Id]
-		if hasIntr {
-			// Bug2 修复：即使有互动数据也要保留，无数据文章 hotness=0 也能参与排序
+		intr, hasIntr := intrMap[art.Id]
+		if hasIntr && intr != nil {
 			hotness = float64(intr.LikeCnt)*3 + float64(intr.CollectCnt)*2 + float64(intr.ReadCnt)*0.1
 		}
 
-		// 关注召回加分：作者在关注列表里，给额外权重
 		followBonus := 0.0
 		if _, followed := followeeSet[art.Author.Id]; followed {
 			followBonus = 5.0
 		}
 
-		score := hotness*freshness + followBonus
-		scored = append(scored, scoredArticle{
+		item := scoredArticle{
 			art:   art,
 			intr:  intr,
-			score: score,
-		})
+			score: (hotness+1.0)*freshness + followBonus,
+		}
+		if seenMap[art.Id] {
+			seen = append(seen, item)
+		} else {
+			unseen = append(unseen, item)
+		}
 	}
 
-	sort.Slice(scored, func(i, j int) bool {
-		return scored[i].score > scored[j].score
+	sort.Slice(unseen, func(i, j int) bool {
+		if unseen[i].score == unseen[j].score {
+			return unseen[i].art.Id > unseen[j].art.Id
+		}
+		return unseen[i].score > unseen[j].score
 	})
-	if len(scored) > limit {
-		scored = scored[:limit]
-	}
-	rankSpan.SetAttributes(attribute.Int("result", len(scored)))
+	sort.Slice(seen, func(i, j int) bool {
+		if seen[i].score == seen[j].score {
+			return seen[i].art.Id > seen[j].art.Id
+		}
+		return seen[i].score > seen[j].score
+	})
 
-	// ---- 组装响应 ----
-	res := make([]ArticleVO, 0, len(scored))
-	for _, item := range scored {
+	selected := make([]scoredArticle, 0, limit)
+	exhaustedPool := len(unseen) == 0 && len(seen) > 0
+	if exhaustedPool {
+		// 候选池已全部刷完：重置该访客曝光周期，并将队首轮换一位让“换一批”有直观新变化
+		if len(seen) > 1 {
+			shift := int(time.Now().UnixNano()%int64(len(seen)-1)) + 1
+			seen = append(seen[shift:], seen[:shift]...)
+		}
+		selected = append(selected, seen...)
+	} else {
+		// 未读文章绝对优先，不足一页时再用已读内容兜底补齐，避免小数据量站点刷出空白页
+		selected = append(selected, unseen...)
+		if len(selected) < limit && len(seen) > 0 {
+			selected = append(selected, seen...)
+		}
+	}
+	if len(selected) > limit {
+		selected = selected[:limit]
+	}
+	rankSpan.SetAttributes(
+		attribute.Int("unseen_candidates", len(unseen)),
+		attribute.Int("result", len(selected)),
+	)
+
+	// 异步记录本次新曝光的未读文章 ID（或重置已耗尽周期）
+	if h.seenStore != nil {
+		exposedIDs := make([]int64, 0, len(selected))
+		for _, it := range selected {
+			if exhaustedPool || !seenMap[it.art.Id] {
+				exposedIDs = append(exposedIDs, it.art.Id)
+			}
+		}
+		baseCtx := context.WithoutCancel(reqCtx)
+		go func(resetFirst bool, markIDs []int64) {
+			sCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+			defer cancel()
+			if resetFirst {
+				_ = h.seenStore.ResetSeen(sCtx, actorKey)
+			}
+			if len(markIDs) > 0 {
+				_ = h.seenStore.MarkSeen(sCtx, actorKey, markIDs)
+			}
+		}(exhaustedPool, exposedIDs)
+	}
+
+	res := make([]ArticleVO, 0, len(selected))
+	for _, item := range selected {
 		vo := ArticleVO{
 			Id:       item.art.Id,
 			Title:    item.art.Title,
@@ -451,41 +546,57 @@ func (a *ArticleHandler) CancelFollow(ctx *gin.Context, req CollectReq, uc ijwt.
 func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
 	idstr := ctx.Param("id")
 	id, err := strconv.ParseInt(idstr, 10, 64)
-	if err != nil {
+	if err != nil || id <= 0 {
 		ctx.JSON(http.StatusOK, Result{
 			Code: 4,
 			Msg:  "参数错误",
 		})
-		a.l.Error("前端输入的 ID 不对", logger.Error(err))
+		a.l.Warn("前端输入的文章 ID 非法", logger.String("id", idstr))
 		return
 	}
 
-	uc := ctx.MustGet("users").(ijwt.UserClaims)
-	var eg errgroup.Group
-	var art domain.Article
+	// 支持匿名访客公开阅读；若已登录则携带真实 viewerID 以展示已赞/已藏/已关注状态
+	viewerID := optionalViewerID(ctx)
+	actorKey := recommendActorKey(ctx, viewerID)
+	reqCtx := ctx.Request.Context()
+
+	var (
+		art     domain.Article
+		getResp *intrv1.GetResponse
+	)
+	eg, egCtx := errgroup.WithContext(reqCtx)
+
+	// 协程 1：读取已发布文章详情（使用独立局部变量 aErr，消除与协程 2 共享 err 的 Data Race）
 	eg.Go(func() error {
-		art, err = a.svc.GetPublishedById(ctx, id, uc.Id)
-		return err
+		fetched, aErr := a.svc.GetPublishedById(egCtx, id, viewerID)
+		if aErr != nil {
+			return aErr
+		}
+		art = fetched
+		return nil
 	})
 
-	var getResp *intrv1.GetResponse
+	// 协程 2：读取阅读/点赞/收藏计数（使用独立局部变量 iErr；计数服务异常时优雅降级为 0，不阻断正文阅读）
 	eg.Go(func() error {
-		// 这个地方可以容忍错误
-		getResp, err = a.intrSvc.Get(ctx, &intrv1.GetRequest{
-			Biz: a.biz, BizId: id, Uid: uc.Id,
+		if a.intrSvc == nil {
+			return nil
+		}
+		iCtx, cancel := context.WithTimeout(egCtx, 2*time.Second)
+		defer cancel()
+		resp, iErr := a.intrSvc.Get(iCtx, &intrv1.GetRequest{
+			Biz: a.biz, BizId: id, Uid: viewerID,
 		})
-		// 这种是容错的写法
-		//if err != nil {
-		//	// 记录日志
-		//}
-		//return nil
-		return err
+		if iErr != nil {
+			logger.WithCtx(iCtx, a.l).Warn("获取文章互动计数失败，降级为零值展示正文",
+				logger.Int64("aid", id),
+				logger.Error(iErr))
+			return nil
+		}
+		getResp = resp
+		return nil
 	})
 
-	// 在这儿等，要保证前面两个
-	err = eg.Wait()
-	if err != nil {
-		// 代表查询出错了
+	if waitErr := eg.Wait(); waitErr != nil {
 		ctx.JSON(http.StatusOK, Result{
 			Code: 5,
 			Msg:  "系统错误",
@@ -493,30 +604,48 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
 		return
 	}
 
-	// 增加阅读计数：脱离 HTTP 请求取消生命周期（保留链路 Trace 值），并设置独立超时
-	reqBaseCtx := context.WithoutCancel(ctx.Request.Context())
+	// 拦截已撤回或未公开发布的文章，防止通过缓存残留或猜测 ID 越权读取
+	if art.Id == 0 || (art.Status != 0 && art.Status != domain.ArticleStatusPublished) {
+		ctx.JSON(http.StatusOK, Result{
+			Code: 4,
+			Msg:  "文章不存在或已下架",
+		})
+		return
+	}
+
+	// 异步累加阅读数并写入推荐流已读集合（Seen Filter），脱离 HTTP 请求取消生命周期
+	reqBaseCtx := context.WithoutCancel(reqCtx)
 	aid := art.Id
 	if a.intrSvc != nil {
 		go func() {
 			rpcCtx, cancel := context.WithTimeout(reqBaseCtx, 3*time.Second)
 			defer cancel()
-			_, er := a.intrSvc.IncrReadCnt(rpcCtx, &intrv1.IncrReadCntRequest{
+			if _, er := a.intrSvc.IncrReadCnt(rpcCtx, &intrv1.IncrReadCntRequest{
 				Biz: a.biz, BizId: aid,
-			})
-			if er != nil {
-				a.l.Error("增加阅读计数失败",
+			}); er != nil {
+				logger.WithCtx(rpcCtx, a.l).Error("增加阅读计数失败",
 					logger.Int64("aid", aid),
 					logger.Error(er))
 			}
 		}()
 	}
+	if a.seenStore != nil {
+		go func() {
+			sCtx, cancel := context.WithTimeout(reqBaseCtx, 2*time.Second)
+			defer cancel()
+			_ = a.seenStore.MarkSeen(sCtx, actorKey, []int64{aid})
+		}()
+	}
 
-	// ctx.Set("art", art)
-	intr := getResp.Intr
+	intr := &intrv1.Interactive{}
+	if getResp != nil && getResp.GetIntr() != nil {
+		intr = getResp.GetIntr()
+	}
+
 	var followed bool
-	if a.followSvc != nil && art.Author.Id > 0 && art.Author.Id != uc.Id {
-		resp, ferr := a.followSvc.FollowInfo(ctx, &followv1.FollowInfoRequest{
-			Follower: uc.Id,
+	if viewerID > 0 && a.followSvc != nil && art.Author.Id > 0 && art.Author.Id != viewerID {
+		resp, ferr := a.followSvc.FollowInfo(reqCtx, &followv1.FollowInfoRequest{
+			Follower: viewerID,
 			Followee: art.Author.Id,
 		})
 		switch {
@@ -526,21 +655,16 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
 		case isFollowRelationNotFound(ferr):
 			followed = false
 		default:
-			a.l.Warn("获取关注状态失败，尝试回退查询关注列表",
+			logger.WithCtx(reqCtx, a.l).Warn("获取关注状态失败，尝试回退查询关注列表",
 				logger.Error(ferr),
-				logger.Int64("viewer_uid", uc.Id),
+				logger.Int64("viewer_uid", viewerID),
 				logger.Int64("author_uid", art.Author.Id))
-			fallback, gerr := a.followSvc.GetFollowee(ctx, &followv1.GetFolloweeRequest{
-				Follower: uc.Id,
+			fallback, gerr := a.followSvc.GetFollowee(reqCtx, &followv1.GetFolloweeRequest{
+				Follower: viewerID,
 				Offset:   0,
 				Limit:    1000,
 			})
-			if gerr != nil {
-				a.l.Error("回退查询关注列表失败",
-					logger.Error(gerr),
-					logger.Int64("viewer_uid", uc.Id),
-					logger.Int64("author_uid", art.Author.Id))
-			} else {
+			if gerr == nil {
 				for _, rel := range fallback.GetFollowRelations() {
 					if rel.GetFollowee() == art.Author.Id {
 						followed = true
@@ -551,26 +675,24 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
 		}
 	}
 
-	// 这个功能是不是可以让前端，主动发一个 HTTP 请求，来增加一个计数？
 	ctx.JSON(http.StatusOK, Result{
 		Data: ArticleVO{
-			Id:      art.Id,
-			Title:   art.Title,
-			Status:  art.Status.ToUint8(),
-			Content: sanitizeArticleHTML(art.Content),
-			// 要把作者信息带出去
+			Id:         art.Id,
+			Title:      art.Title,
+			Status:     art.Status.ToUint8(),
+			Content:    sanitizeArticleHTML(art.Content),
 			Author:     art.Author.Name,
 			AuthorId:   art.Author.Id,
 			Ctime:      timex.FormatAPIDateTime(art.Ctime),
 			Utime:      timex.FormatAPIDateTime(art.Utime),
-			Liked:      intr.Liked,
-			Collected:  intr.Collected,
+			Liked:      intr.GetLiked(),
+			Collected:  intr.GetCollected(),
 			Followed:   followed,
-			IsSelf:     art.Author.Id == uc.Id,
-			ViewerId:   uc.Id,
-			LikeCnt:    intr.LikeCnt,
-			ReadCnt:    intr.ReadCnt,
-			CollectCnt: intr.CollectCnt,
+			IsSelf:     viewerID > 0 && art.Author.Id == viewerID,
+			ViewerId:   viewerID,
+			LikeCnt:    intr.GetLikeCnt(),
+			ReadCnt:    intr.GetReadCnt(),
+			CollectCnt: intr.GetCollectCnt(),
 		},
 	})
 }

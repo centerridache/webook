@@ -1,13 +1,18 @@
-import React, { useState } from 'react';
-import { App, Dropdown } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { App, Button, Dropdown, Space } from 'antd';
 import type { MenuProps } from 'antd';
-import { DownOutlined, IdcardOutlined, LogoutOutlined, UserOutlined } from '@ant-design/icons';
+import { DownOutlined, IdcardOutlined, LoginOutlined, LogoutOutlined, UserOutlined } from '@ant-design/icons';
 import router from 'next/router';
 import axios from '@/axios/axios';
 
 const UserNavMenu: React.FC = () => {
     const { message } = App.useApp();
     const [logoutLoading, setLogoutLoading] = useState(false);
+    const [loggedIn, setLoggedIn] = useState(false);
+
+    useEffect(() => {
+        setLoggedIn(Boolean(localStorage.getItem('token')));
+    }, []);
 
     const logout = () => {
         setLogoutLoading(true);
@@ -21,6 +26,7 @@ const UserNavMenu: React.FC = () => {
                 if (res.data?.code === 0) {
                     localStorage.removeItem('token');
                     localStorage.removeItem('refresh_token');
+                    setLoggedIn(false);
                     message.success('已退出登录');
                     router.push('/users/login');
                     return;
@@ -30,6 +36,27 @@ const UserNavMenu: React.FC = () => {
             .catch(() => message.error('退出登录失败'))
             .finally(() => setLogoutLoading(false));
     };
+
+    if (!loggedIn) {
+        return (
+            <Space size={8}>
+                <Button
+                    type="default"
+                    shape="round"
+                    icon={<LoginOutlined />}
+                    onClick={() => router.push('/users/login')}
+                >
+                    登录
+                </Button>
+                <Button
+                    type="link"
+                    onClick={() => router.push('/users/signup')}
+                >
+                    注册
+                </Button>
+            </Space>
+        );
+    }
 
     const items: MenuProps['items'] = [
         {
