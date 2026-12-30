@@ -82,6 +82,10 @@ func (l *loginJWTMiddlewareBuilder) Build() gin.HandlerFunc {
 			l.tryPopulateOptionalUser(ctx)
 			return
 		}
+		if l.Handler == nil {
+			ctx.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
 		tokenStr := l.ExtractToken(ctx)
 		claims, err := l.ParseAccessToken(tokenStr)
 		if err != nil || claims.Id == 0 {

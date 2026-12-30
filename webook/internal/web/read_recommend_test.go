@@ -34,6 +34,12 @@ func newMemSeenStore() *memSeenStore {
 	return &memSeenStore{data: make(map[string]map[int64]bool)}
 }
 
+func (m *memSeenStore) count(actorKey string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.data[actorKey])
+}
+
 func (m *memSeenStore) FilterSeen(_ context.Context, actorKey string, candidateIDs []int64) (map[int64]bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -104,10 +110,15 @@ func TestArticleHandler_PubDetail_AnonymousAndIntrDegradation(t *testing.T) {
 		Utime:   now,
 	}, nil)
 
-	// 模拟 interactive 微服务报错，验证 PubDetail 优雅降级不返回 500，且无并发 Data Race
+	incrDone := make(chan struct{}, 1)
 	intrSvc := intrmocks.NewMockInteractiveServiceClient(ctrl)
 	intrSvc.EXPECT().Get(gomock.Any(), gomock.Any()).Return(nil, errors.New("intr service unavailable"))
-	intrSvc.EXPECT().IncrReadCnt(gomock.Any(), gomock.Any()).Return(&intrv1.IncrReadCntResponse{}, nil).AnyTimes()
+	intrSvc.EXPECT().IncrReadCnt(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ *intrv1.IncrReadCntRequest, _ ...grpc.CallOption) (*intrv1.IncrReadCntResponse, error) {
+			incrDone <- struct{}{}
+			return &intrv1.IncrReadCntResponse{}, nil
+		},
+	)
 
 	seen := newMemSeenStore()
 	hdl := NewArticleHandler(artSvc, intrSvc, logger.NopLogger{}, nil, nil, nil)
@@ -135,6 +146,13 @@ func TestArticleHandler_PubDetail_AnonymousAndIntrDegradation(t *testing.T) {
 	assert.Equal(t, "匿名可读文章", body.Data.Title)
 	assert.False(t, body.Data.IsSelf)
 	assert.Equal(t, int64(0), body.Data.ViewerId)
+
+	// 等待异步阅读计数完成，确保 ctrl.Finish() 不会与后台协程产生竞争
+	select {
+	case <-incrDone:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for async IncrReadCnt")
+	}
 
 	// 2. 同前缀下的写接口 POST /articles/pub/like 匿名访问 -> 依然严格拦截返回 401
 	likeReq, _ := http.NewRequest(http.MethodPost, "/articles/pub/like", bytes.NewBufferString(`{"id":88,"like":true}`))
@@ -217,8 +235,9 @@ func TestArticleHandler_Recommend_SeenFilterPrioritizesUnseen(t *testing.T) {
 	assert.Equal(t, int64(103), out1.Data[0].Id)
 	assert.Equal(t, int64(102), out1.Data[1].Id)
 
-	// 等待异步曝光记录完成
-	time.Sleep(30 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		return seen.count("v:v-test-1") == 2
+	}, time.Second, 5*time.Millisecond)
 
 	// 第二次推荐（limit=2）：103 与 102 已曝光，未读的 101 必须排在第一位！
 	req2, _ := http.NewRequest(http.MethodPost, "/articles/recommend", bytes.NewBufferString(`{"offset":0,"limit":2}`))
@@ -245,14 +264,12 @@ func TestCommentHandler_AnonymousReadList_CreateRequiresAuth(t *testing.T) {
 		Build())
 	hdl.RegisterRoutes(server)
 
-	// 匿名读取评论列表 -> 200 OK
 	listReq, _ := http.NewRequest(http.MethodPost, "/comments/list", bytes.NewBufferString(`{"biz":"article","biz_id":88,"min_id":0,"limit":20}`))
 	listReq.Header.Set("Content-Type", "application/json")
 	listResp := httptest.NewRecorder()
 	server.ServeHTTP(listResp, listReq)
 	require.Equal(t, http.StatusOK, listResp.Code)
 
-	// 匿名发表评论 -> 401 Unauthorized
 	createReq, _ := http.NewRequest(http.MethodPost, "/comments/create", bytes.NewBufferString(`{"biz":"article","biz_id":88,"content":"hi"}`))
 	createReq.Header.Set("Content-Type", "application/json")
 	createResp := httptest.NewRecorder()
