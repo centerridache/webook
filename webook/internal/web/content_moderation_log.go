@@ -6,8 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spf13/viper"
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -24,33 +22,43 @@ type contentReviewLog struct {
 	Ctime      int64
 }
 
-var reviewLogDB struct {
-	once sync.Once
-	db   *gorm.DB
+var reviewLogStore struct {
+	mu       sync.RWMutex
+	db       *gorm.DB
+	migrated bool
 }
 
-func initReviewLogDB() *gorm.DB {
-	reviewLogDB.once.Do(func() {
-		type cfg struct {
-			DSN string `yaml:"dsn"`
+// SetModerationLogDB 由 IoC 容器统一注入共享的 *gorm.DB（复用连接池、OTel 追踪与 Prometheus 指标），
+// 消除在 Web 层绕过依赖注入私自建立数据库连接的历史问题；单元测试未注入时自动跳过落库。
+func SetModerationLogDB(db *gorm.DB) {
+	reviewLogStore.mu.Lock()
+	defer reviewLogStore.mu.Unlock()
+	reviewLogStore.db = db
+	reviewLogStore.migrated = false
+}
+
+func getReviewLogDB() *gorm.DB {
+	reviewLogStore.mu.RLock()
+	db := reviewLogStore.db
+	migrated := reviewLogStore.migrated
+	reviewLogStore.mu.RUnlock()
+	if db == nil {
+		return nil
+	}
+	if !migrated {
+		reviewLogStore.mu.Lock()
+		if reviewLogStore.db != nil && !reviewLogStore.migrated {
+			_ = reviewLogStore.db.AutoMigrate(&contentReviewLog{})
+			reviewLogStore.migrated = true
 		}
-		c := cfg{DSN: "root:root@tcp(localhost:13316)/webook"}
-		_ = viper.UnmarshalKey("db", &c)
-		if strings.TrimSpace(c.DSN) == "" {
-			return
-		}
-		db, err := gorm.Open(mysql.Open(c.DSN), &gorm.Config{})
-		if err != nil {
-			return
-		}
-		_ = db.AutoMigrate(&contentReviewLog{})
-		reviewLogDB.db = db
-	})
-	return reviewLogDB.db
+		db = reviewLogStore.db
+		reviewLogStore.mu.Unlock()
+	}
+	return db
 }
 
 func writeModerationLog(ctx context.Context, uid int64, title, content string, res articleModerationResult, err error, startedAt time.Time) {
-	db := initReviewLogDB()
+	db := getReviewLogDB()
 	if db == nil {
 		return
 	}
@@ -81,4 +89,3 @@ func writeModerationLog(ctx context.Context, uid int64, title, content string, r
 		Ctime:      now,
 	}).Error
 }
-

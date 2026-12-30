@@ -167,6 +167,7 @@ function Page() {
     const messageRef = useRef(message);
     useEffect(() => { messageRef.current = message; });
     const [data, setData] = useState<Article>();
+    const [articleTags, setArticleTags] = useState<Array<{ id: number; name: string }>>([]);
     const [loading, setLoading] = useState(true);
     const [comments, setComments] = useState<CommentVO[]>([]);
     const [commentLoading, setCommentLoading] = useState(false);
@@ -182,7 +183,20 @@ function Page() {
         if (!artID) return;
         setLoading(true);
         axios.get(`/articles/pub/${artID}`)
-            .then((res) => setData(normalizeArticle(res.data?.data)))
+            .then((res) => {
+                const art = normalizeArticle(res.data?.data);
+                setData(art);
+                if (art.id > 0) {
+                    axios
+                        .post('/tags/biz', { biz: 'article', biz_id: art.id, author_id: art.authorId })
+                        .then((tr) => {
+                            if (tr.data?.code === 0 && Array.isArray(tr.data?.data)) {
+                                setArticleTags(tr.data.data);
+                            }
+                        })
+                        .catch(() => {});
+                }
+            })
             .catch(() => messageRef.current.error('加载文章失败'))
             .finally(() => setLoading(false));
     }, [artID]);
@@ -436,10 +450,38 @@ function Page() {
                             {data.title}
                         </Typography.Title>
                         <Space size={12} wrap className="article-view-meta">
-                            <span>作者：{data.author || '匿名'}</span>
+                            {data.authorId > 0 ? (
+                                <a
+                                    onClick={() => router.push(`/authors/view?id=${data.authorId}`)}
+                                    style={{ cursor: 'pointer', fontWeight: 500 }}
+                                >
+                                    作者：{data.author || `创作者 #${data.authorId}`}
+                                </a>
+                            ) : (
+                                <span>作者：{data.author || '匿名'}</span>
+                            )}
                             {data.ctime ? <span>发表：{data.ctime}</span> : null}
                             {data.utime ? <span>更新：{data.utime}</span> : null}
                         </Space>
+                        {articleTags.length > 0 ? (
+                            <div style={{ marginTop: 10 }}>
+                                <Space size={[6, 6]} wrap>
+                                    {articleTags.map((tg) => (
+                                        <Tag
+                                            key={tg.id}
+                                            color="blue"
+                                            bordered={false}
+                                            style={{ cursor: data.authorId > 0 ? 'pointer' : 'default' }}
+                                            onClick={() =>
+                                                data.authorId > 0 && router.push(`/authors/view?id=${data.authorId}`)
+                                            }
+                                        >
+                                            # {tg.name}
+                                        </Tag>
+                                    ))}
+                                </Space>
+                            </div>
+                        ) : null}
                         <Divider style={{ margin: '20px 0' }} />
                         <Typography.Paragraph>
                             <div

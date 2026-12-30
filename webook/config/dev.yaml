@@ -68,6 +68,9 @@ grpc:
     feed:
       name: "feed"
       secure: false
+    tag:
+      name: "tag"
+      secure: false
 
 # 发布前内容审核（默认 local，仅敏感词兜底）
 # provider 支持：local | deepseek | openai

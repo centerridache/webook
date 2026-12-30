@@ -1,10 +1,11 @@
-﻿package ioc
+package ioc
 
 import (
+	"github.com/spf13/viper"
 	"github.com/webook-project/webook/webook/pkg/grpcx"
+	grpcotel "github.com/webook-project/webook/webook/pkg/grpcx/otel"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	grpc2 "github.com/webook-project/webook/webook/search/grpc"
-	"github.com/spf13/viper"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
 )
@@ -19,11 +20,10 @@ func InitGRPCxServer(syncRpc *grpc2.SyncServiceServer,
 		EtcdTTL  int64  `yaml:"etcdTTL"`
 	}
 	var cfg Config
-	err := viper.UnmarshalKey("grpc.server", &cfg)
-	if err != nil {
+	if err := viper.UnmarshalKey("grpc.server", &cfg); err != nil {
 		panic(err)
 	}
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.ChainUnaryInterceptor(grpcotel.UnaryServerInterceptor()))
 	syncRpc.Register(server)
 	searchRpc.Register(server)
 	return &grpcx.Server{

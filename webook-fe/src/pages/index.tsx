@@ -382,7 +382,16 @@ const HomePage = () => {
                                                     tabIndex={0}
                                                 >
                                                     <div className="wb-article-card__top">
-                                                        <span className="wb-pill wb-pill--brand">
+                                                        <span
+                                                            className="wb-pill wb-pill--brand"
+                                                            onClick={(e) => {
+                                                                if (ev.actor_id > 0) {
+                                                                    e.stopPropagation();
+                                                                    router.push(`/authors/view?id=${ev.actor_id}`);
+                                                                }
+                                                            }}
+                                                            style={{ cursor: ev.actor_id > 0 ? 'pointer' : undefined }}
+                                                        >
                                                             {ev.actor_name || `作者 #${ev.actor_id}`} · 发布了新作
                                                         </span>
                                                         {ev.ctime ? (

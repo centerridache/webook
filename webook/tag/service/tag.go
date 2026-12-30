@@ -1,14 +1,14 @@
-﻿package service
+package service
 
 import (
 	"context"
 	"time"
 
+	"github.com/ecodeclub/ekit/slice"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	"github.com/webook-project/webook/webook/tag/domain"
 	"github.com/webook-project/webook/webook/tag/events"
 	"github.com/webook-project/webook/webook/tag/repository"
-	"github.com/ecodeclub/ekit/slice"
 )
 
 type TagService interface {
@@ -29,17 +29,23 @@ func (svc *tagService) AttachTags(ctx context.Context, uid int64, biz string, bi
 	if err != nil {
 		return err
 	}
-	// 异步发送
+	if svc.producer == nil {
+		return nil
+	}
+	baseCtx := context.WithoutCancel(ctx)
 	go func() {
-		ts, err := svc.repo.GetTagsById(ctx, tags)
-		if err != nil {
-			// 记录日志
+		qCtx, qCancel := context.WithTimeout(baseCtx, 2*time.Second)
+		ts, qErr := svc.repo.GetTagsById(qCtx, tags)
+		qCancel()
+		if qErr != nil {
+			if svc.logger != nil {
+				logger.WithCtx(baseCtx, svc.logger).Error("异步查询绑定标签失败", logger.Error(qErr))
+			}
+			return
 		}
-		// 这里要根据 tag_index 的结构来定义
-		// 同样要注意顺序，即同一个用户对同一个资源打标签的顺序，
-		// 是不能乱的
-		pctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		err = svc.producer.ProduceSyncEvent(pctx, events.BizTags{
+		pCtx, pCancel := context.WithTimeout(baseCtx, 2*time.Second)
+		defer pCancel()
+		pErr := svc.producer.ProduceSyncEvent(pCtx, events.BizTags{
 			Uid:   uid,
 			Biz:   biz,
 			BizId: bizId,
@@ -47,12 +53,11 @@ func (svc *tagService) AttachTags(ctx context.Context, uid int64, biz string, bi
 				return src.Name
 			}),
 		})
-		cancel()
-		if err != nil {
-			// 记录日志
+		if pErr != nil && svc.logger != nil {
+			logger.WithCtx(baseCtx, svc.logger).Error("异步发送标签搜索同步事件失败", logger.Error(pErr))
 		}
 	}()
-	return err
+	return nil
 }
 
 func (svc *tagService) GetBizTags(ctx context.Context, uid int64, biz string, bizId int64) ([]domain.Tag, error) {

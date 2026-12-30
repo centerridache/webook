@@ -6,6 +6,7 @@ import (
 
 	dao2 "github.com/webook-project/webook/webook/interactive/repository/dao"
 	"github.com/webook-project/webook/webook/internal/repository/dao"
+	"github.com/webook-project/webook/webook/internal/web"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	promsdk "github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/viper"
@@ -82,6 +83,7 @@ func InitDb(l logger.LoggerV1) *gorm.DB {
 	if err != nil {
 		panic(err)
 	}
+	web.SetModerationLogDB(db)
 	return db
 }
 

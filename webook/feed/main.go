@@ -1,18 +1,23 @@
-﻿package main
+package main
 
 import (
-	"github.com/webook-project/webook/webook/feed/events"
-	"github.com/webook-project/webook/webook/pkg/grpcx"
+	"context"
+
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
+	"github.com/webook-project/webook/webook/feed/events"
+	"github.com/webook-project/webook/webook/pkg/grpcx"
+	"github.com/webook-project/webook/webook/pkg/otelx"
 )
 
 func main() {
 	initViperV2Watch()
+	shutdown := otelx.Init("feed")
+	defer shutdown(context.Background())
+
 	app := Init()
 	for _, c := range app.consumers {
-		err := c.Start()
-		if err != nil {
+		if err := c.Start(); err != nil {
 			panic(err)
 		}
 	}
@@ -22,14 +27,11 @@ func main() {
 }
 
 func initViperV2Watch() {
-	cfile := pflag.String("config",
-		"config/dev.yaml", "配置文件路径")
+	cfile := pflag.String("config", "config/dev.yaml", "配置文件路径")
 	pflag.Parse()
-	// 直接指定文件路径
 	viper.SetConfigFile(*cfile)
 	viper.WatchConfig()
-	err := viper.ReadInConfig()
-	if err != nil {
+	if err := viper.ReadInConfig(); err != nil {
 		panic(err)
 	}
 }

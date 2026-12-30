@@ -1,13 +1,18 @@
 import dynamic from 'next/dynamic';
-import { Alert, App, Button, Card, Form, Input, Space, Spin, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Form, Input, Select, Space, Spin, Tag, Typography } from 'antd';
 import AiReviewOverlay, { type AiReviewPhase } from '@/components/ai-review-overlay';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import axios from '@/axios/axios';
 import { useRouter } from 'next/router';
 import SiteShell from '@/components/site-shell';
-import { EditOutlined, SaveOutlined, SendOutlined } from '@ant-design/icons';
+import { EditOutlined, PlusOutlined, SaveOutlined, SendOutlined, TagOutlined } from '@ant-design/icons';
 
 const WangEditor = dynamic(() => import('../../components/editor'), { ssr: false });
+
+interface TagOption {
+    id: number;
+    name: string;
+}
 
 function Page() {
     const router = useRouter();
@@ -19,9 +24,70 @@ function Page() {
     const [reviewOverlayOpen, setReviewOverlayOpen] = useState(false);
     const [reviewPhase, setReviewPhase] = useState<AiReviewPhase>('reviewing');
     const [reviewMsg, setReviewMsg] = useState('');
+
+    // 标签状态（对接 tag 微服务）
+    const [tagOptions, setTagOptions] = useState<TagOption[]>([]);
+    const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
+    const [newTagName, setNewTagName] = useState('');
+    const [creatingTag, setCreatingTag] = useState(false);
+
     const rawId = router.query.id;
     const artID =
         typeof rawId === 'string' ? rawId : Array.isArray(rawId) ? rawId[0] : undefined;
+
+    useEffect(() => {
+        axios
+            .get('/tags/list')
+            .then((res) => {
+                if (res.data?.code === 0 && Array.isArray(res.data?.data)) {
+                    setTagOptions(res.data.data);
+                }
+            })
+            .catch(() => {
+                // tag 微服务未启动时静默降级，不影响文章编辑与发布
+            });
+    }, []);
+
+    const syncArticleTags = useCallback(
+        async (targetArticleId: number) => {
+            if (!targetArticleId || targetArticleId <= 0) return;
+            try {
+                await axios.post('/tags/attach', {
+                    biz: 'article',
+                    biz_id: targetArticleId,
+                    tids: selectedTagIds,
+                });
+            } catch {
+                // 标签服务未启动时不阻塞发文主流程
+            }
+        },
+        [selectedTagIds],
+    );
+
+    const handleCreateTag = () => {
+        const name = newTagName.trim();
+        if (!name) return;
+        setCreatingTag(true);
+        axios
+            .post('/tags/create', { name })
+            .then((res) => {
+                if (res.data?.code === 0 && res.data?.data?.id) {
+                    const created = res.data.data as TagOption;
+                    setTagOptions((prev) =>
+                        prev.some((x) => x.id === created.id) ? prev : [...prev, created],
+                    );
+                    setSelectedTagIds((prev) =>
+                        prev.includes(created.id) ? prev : [...prev, created.id].slice(0, 8),
+                    );
+                    setNewTagName('');
+                    message.success(`已添加标签 #${created.name}`);
+                    return;
+                }
+                message.warning(res.data?.msg || '标签服务暂不可用');
+            })
+            .catch(() => message.warning('标签服务暂未启动'))
+            .finally(() => setCreatingTag(false));
+    };
 
     const onFinish = (values: { title: string }) => {
         const payload: { title: string; content?: string; id?: number } = {
@@ -34,12 +100,16 @@ function Page() {
         setSubmitting(true);
         axios
             .post('/articles/edit', payload)
-            .then((res) => {
+            .then(async (res) => {
                 if (res.status !== 200) {
                     message.error(res.statusText || '保存失败');
                     return;
                 }
                 if (res.data?.code === 0) {
+                    const savedId = Number(res.data?.data || payload.id || 0);
+                    if (savedId > 0 && selectedTagIds.length > 0) {
+                        await syncArticleTags(savedId);
+                    }
                     message.success('已保存');
                     router.push('/articles/list');
                     return;
@@ -68,14 +138,17 @@ function Page() {
         setReviewMsg('');
         axios
             .post('/articles/publish', payload)
-            .then((res) => {
+            .then(async (res) => {
                 if (res.status !== 200) {
                     message.error(res.statusText || '发表失败');
                     setReviewOverlayOpen(false);
                     return;
                 }
                 if (res.data?.code === 0) {
-                    const articleId = res.data.data;
+                    const articleId = Number(res.data.data);
+                    if (articleId > 0) {
+                        await syncArticleTags(articleId);
+                    }
                     setReviewPhase('success');
                     window.setTimeout(() => {
                         setReviewOverlayOpen(false);
@@ -114,6 +187,16 @@ function Page() {
             })
             .catch(() => message.error('加载文章失败'))
             .finally(() => setPageLoading(false));
+
+        axios
+            .post('/tags/biz', { biz: 'article', biz_id: parseInt(artID, 10) })
+            .then((res) => {
+                if (res.data?.code === 0 && Array.isArray(res.data?.data)) {
+                    const attached = res.data.data as TagOption[];
+                    setSelectedTagIds(attached.map((t) => t.id));
+                }
+            })
+            .catch(() => {});
     }, [form, artID, message]);
 
     return (
@@ -134,7 +217,7 @@ function Page() {
                                 </Tag>
                             </div>
                             <Typography.Paragraph type="secondary" className="webook-edit-hero-desc">
-                                富文本排版、插图（会写入正文），可先保存草稿再发表；发表后可在创作中心管理可见范围。
+                                富文本排版、自定义专栏标签与插图，可先保存草稿再发表；发表后同步展示于你的作者公开主页。
                             </Typography.Paragraph>
                         </div>
                         <Button className="webook-edit-back-btn" onClick={() => router.push('/articles/list')}>
@@ -169,6 +252,44 @@ function Page() {
                                     maxLength={200}
                                     showCount
                                 />
+                            </Form.Item>
+                            <Form.Item
+                                label={
+                                    <Space size={6}>
+                                        <TagOutlined />
+                                        <span className="webook-edit-label">文章标签（可选，最多 8 个）</span>
+                                    </Space>
+                                }
+                            >
+                                <Space.Compact style={{ width: '100%' }}>
+                                    <Select
+                                        mode="multiple"
+                                        allowClear
+                                        maxCount={8}
+                                        style={{ flex: 1 }}
+                                        placeholder="选择已有标签，或在右侧新建标签"
+                                        value={selectedTagIds}
+                                        onChange={(vals: number[]) => setSelectedTagIds(vals.slice(0, 8))}
+                                        options={tagOptions.map((t) => ({
+                                            value: t.id,
+                                            label: `# ${t.name}`,
+                                        }))}
+                                    />
+                                    <Input
+                                        style={{ width: 170 }}
+                                        maxLength={24}
+                                        placeholder="输入新标签名"
+                                        value={newTagName}
+                                        onChange={(e) => setNewTagName(e.target.value)}
+                                        onPressEnter={(e) => {
+                                            e.preventDefault();
+                                            handleCreateTag();
+                                        }}
+                                    />
+                                    <Button icon={<PlusOutlined />} loading={creatingTag} onClick={handleCreateTag}>
+                                        新建
+                                    </Button>
+                                </Space.Compact>
                             </Form.Item>
                             <Form.Item
                                 label={<span className="webook-edit-label">正文</span>}

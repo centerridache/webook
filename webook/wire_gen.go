@@ -7,6 +7,7 @@
 package main
 
 import (
+	"github.com/google/wire"
 	repository2 "github.com/webook-project/webook/webook/interactive/repository"
 	cache2 "github.com/webook-project/webook/webook/interactive/repository/cache"
 	dao2 "github.com/webook-project/webook/webook/interactive/repository/dao"
@@ -22,7 +23,6 @@ import (
 	"github.com/webook-project/webook/webook/internal/web"
 	"github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/ioc"
-	"github.com/google/wire"
 )
 
 // Injectors from wire.go:
@@ -63,6 +63,7 @@ func InitWebServer() *App {
 	searchServiceClient := ioc.InitSearchGRPCClient(clientv3Client)
 	rewardServiceClient := ioc.InitRewardGRPCClient(clientv3Client)
 	feedServiceClient := ioc.InitFeedGRPCClient(clientv3Client)
+	tagServiceClient := ioc.InitTagGRPCClient(clientv3Client)
 	feedProducer := feedevt.NewKafkaFeedProducer(syncProducer)
 	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, rankingRepository, followServiceClient, rewardServiceClient)
 	articleHandler.SetFeedProducer(feedProducer)
@@ -70,7 +71,8 @@ func InitWebServer() *App {
 	searchHandler := web.NewSearchHandler(searchServiceClient)
 	aiNewsDigestHandler := web.NewAiNewsDigestHandler(db)
 	feedHandler := web.NewFeedHandler(feedServiceClient, followServiceClient, articleService, userService, interactiveServiceClient, loggerV1)
-	engine := ioc.InitWebServer(v, userHandler, oAuth2WechatHandler, articleHandler, commentHandler, searchHandler, aiNewsDigestHandler, feedHandler)
+	authorTagHandler := web.NewAuthorTagHandler(tagServiceClient, userService, articleService, followServiceClient, interactiveServiceClient, loggerV1)
+	engine := ioc.InitWebServer(v, userHandler, oAuth2WechatHandler, articleHandler, commentHandler, searchHandler, aiNewsDigestHandler, feedHandler, authorTagHandler)
 	v2 := ioc.NewConsumers()
 	rankingService := service.NewBatchRankingService(articleService, rankingRepository, interactiveServiceClient)
 	rlockClient := ioc.InitRLockClient(cmdable)
@@ -85,8 +87,6 @@ func InitWebServer() *App {
 	}
 	return app
 }
-
-// wire.go:
 
 var rankingServiceSet = wire.NewSet(repository.NewCachedRankingRepository, cache.NewRedisRankingCache, cache.NewRankingLocalCache, service.NewBatchRankingService)
 

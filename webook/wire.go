@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/google/wire"
 	repository2 "github.com/webook-project/webook/webook/interactive/repository"
 	cache2 "github.com/webook-project/webook/webook/interactive/repository/cache"
 	dao2 "github.com/webook-project/webook/webook/interactive/repository/dao"
@@ -18,7 +19,6 @@ import (
 	"github.com/webook-project/webook/webook/internal/web"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/ioc"
-	"github.com/google/wire"
 )
 
 var rankingServiceSet = wire.NewSet(
@@ -37,7 +37,6 @@ var interactiveSvcProvider = wire.NewSet(
 
 func InitWebServer() *App {
 	wire.Build(
-		// 最基础的第三方
 		ioc.InitDb,
 		ioc.InitRedis,
 		ioc.InitRLockClient,
@@ -46,11 +45,7 @@ func InitWebServer() *App {
 		ioc.NewConsumers,
 		ioc.NewSyncProducer,
 
-		//interactiveSvcProvider,
-		// 流量控制用
-		//ioc.InitIntrGRPCClient,
 		rankingServiceSet,
-		// etcd
 		ioc.InitEtcd,
 		ioc.InitIntrGRPCClientV1,
 		ioc.InitFollowGRPCClient,
@@ -58,30 +53,26 @@ func InitWebServer() *App {
 		ioc.InitSearchGRPCClient,
 		ioc.InitRewardGRPCClient,
 		ioc.InitFeedGRPCClient,
+		ioc.InitTagGRPCClient,
 
 		ioc.InitJobs,
 		ioc.InitRankingJob,
 		ioc.InitArticleWithdrawCleanupJob,
 		ioc.InitAINewsDigestJob,
 
-		// consumer
 		article3.NewKafkaProducer,
 		feedevt.NewKafkaFeedProducer,
-		// 初始化Dao
 		dao.NewGORMUserDAO,
 		article.NewGORMArticleDAO,
 
-		// cache
 		cache.NewRedisUserCache,
 		cache.NewRedisCodeCache,
 		cache.NewRedisArticleCache,
 
-		// 初始化Repository
 		repository.NewCachedUserRepository,
 		repository.NewCachedCodeRepository,
 		article2.NewArticleRepository,
 
-		// 初始化Service
 		ioc.InitSmsAuthService,
 		ioc.InitSMSService,
 		ioc.InitRegistrationMailer,
@@ -97,9 +88,9 @@ func InitWebServer() *App {
 		web.NewSearchHandler,
 		web.NewAiNewsDigestHandler,
 		web.NewFeedHandler,
+		web.NewAuthorTagHandler,
 		web.NewOAuth2WechatHandler,
 
-		//ioc.NewWechatHandlerConfig,
 		ioc.InitWebServer,
 		ioc.InitMiddlewares,
 		wire.Struct(new(App), "*"),

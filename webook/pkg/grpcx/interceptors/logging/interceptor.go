@@ -1,4 +1,4 @@
-﻿package logging
+package logging
 
 import (
 	"context"
@@ -14,22 +14,14 @@ import (
 )
 
 type InterceptorBuilder struct {
-	// 如果你要非常通用
 	l logger.LoggerV1
-	//fn func(msg string, fields...logger.Field)
 	interceptors.Builder
-
 	reqBody  bool
 	respBody bool
 }
 
 func (i *InterceptorBuilder) BuildClient() grpc.UnaryClientInterceptor {
 	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-		//start := time.Now()
-		//event := "normal"
-		//defer func() {
-		//	// 照着抄
-		//}()
 		return invoker(ctx, method, req, reply, cc, opts...)
 	}
 }
@@ -39,9 +31,8 @@ func (i *InterceptorBuilder) Build() grpc.UnaryServerInterceptor {
 		req any, info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler) (resp any, err error) {
 		start := time.Now()
-		var event = "normal"
+		event := "normal"
 		defer func() {
-			// 执行时间
 			duration := time.Since(start)
 			if rec := recover(); rec != nil {
 				switch recType := rec.(type) {
@@ -55,24 +46,24 @@ func (i *InterceptorBuilder) Build() grpc.UnaryServerInterceptor {
 				event = "recover"
 				err = status.New(codes.Internal, "panic, err "+err.Error()).Err()
 			}
+			if i.l == nil {
+				return
+			}
 			fields := []logger.Field{
 				logger.Int64("cost", duration.Milliseconds()),
 				logger.String("type", "unary"),
 				logger.String("method", info.FullMethod),
 				logger.String("event", event),
-				// 这一个部分，是需要你的客户端配合的,
-				// 你需要知道是哪一个业务调用过来的
-				// 是哪个业务的哪个节点过来的
 				logger.String("peer", i.PeerName(ctx)),
 				logger.String("peer_ip", i.PeerIP(ctx)),
 			}
+			fields = append(fields, logger.TraceFields(ctx)...)
 			if err != nil {
 				st, _ := status.FromError(err)
-				fields = append(fields, logger.String("code",
-					st.Code().String()),
+				fields = append(fields,
+					logger.String("code", st.Code().String()),
 					logger.String("code_msg", st.Message()))
 			}
-
 			i.l.Info("RPC请求", fields...)
 		}()
 		resp, err = handler(ctx, req)

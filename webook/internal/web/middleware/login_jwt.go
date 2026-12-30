@@ -34,6 +34,17 @@ func (l *loginJWTMiddlewareBuilder) Build() gin.HandlerFunc {
 		}
 		for _, path := range l.paths {
 			if ctx.Request.URL.Path == path {
+				// 公开路由允许匿名访问；若请求携带了合法 AccessToken，则顺带注入身份以便展示“已关注”等个性化状态。
+				if l.Handler != nil {
+					if tokenStr := l.ExtractToken(ctx); tokenStr != "" {
+						if claims, err := l.ParseAccessToken(tokenStr); err == nil &&
+							claims.Id > 0 &&
+							claims.UserAgent == ctx.Request.UserAgent() &&
+							l.CheckSession(ctx, claims.Ssid) == nil {
+							ctx.Set("users", claims)
+						}
+					}
+				}
 				return
 			}
 		}

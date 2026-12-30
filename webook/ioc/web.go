@@ -20,10 +20,17 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 )
 
-func InitWebServer(mdls []gin.HandlerFunc, userHdl *web.UserHandler,
-	oauth2WechatHandler *web.OAuth2WechatHandler, articleHdl *web.ArticleHandler,
-	commentHdl *web.CommentHandler, searchHdl *web.SearchHandler,
-	aiNewsHdl *web.AiNewsDigestHandler, feedHdl *web.FeedHandler) *gin.Engine {
+func InitWebServer(
+	mdls []gin.HandlerFunc,
+	userHdl *web.UserHandler,
+	oauth2WechatHandler *web.OAuth2WechatHandler,
+	articleHdl *web.ArticleHandler,
+	commentHdl *web.CommentHandler,
+	searchHdl *web.SearchHandler,
+	aiNewsHdl *web.AiNewsDigestHandler,
+	feedHdl *web.FeedHandler,
+	authorTagHdl *web.AuthorTagHandler,
+) *gin.Engine {
 	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -43,17 +50,21 @@ func InitWebServer(mdls []gin.HandlerFunc, userHdl *web.UserHandler,
 	if feedHdl != nil {
 		feedHdl.RegisterRoutes(server)
 	}
+	if authorTagHdl != nil {
+		authorTagHdl.RegisterRoutes(server)
+	}
 	oauth2WechatHandler.RegisterRoutes(server)
-	// 仅在显式开启调试指标端点时注册 /test/metric（避免线上暴露随机 Sleep 接口）
 	if viper.GetBool("web.enable_debug_routes") {
 		(&web.ObservabilityHandler{}).RegisterRoutes(server)
 	}
 	return server
 }
 
-func InitMiddlewares(redisClient redis.Cmdable,
+func InitMiddlewares(
+	redisClient redis.Cmdable,
 	l logger2.LoggerV1,
-	jwtHdl ijwt.Handler) []gin.HandlerFunc {
+	jwtHdl ijwt.Handler,
+) []gin.HandlerFunc {
 	ginx.L = l
 	ginx.InitCounter(prometheus.CounterOpts{
 		Namespace: "mygo",
@@ -74,7 +85,6 @@ func InitMiddlewares(redisClient redis.Cmdable,
 		otelgin.Middleware("webook"),
 	}
 
-	// 分级滑动窗口限流（默认开启，兼容 k6 高并发压测并重点保护验证码与 AI 审核接口）
 	viper.SetDefault("web.ratelimit.enable", true)
 	if redisClient != nil && viper.GetBool("web.ratelimit.enable") {
 		globalRPS := viper.GetInt("web.ratelimit.global_rps")
@@ -121,7 +131,10 @@ func InitMiddlewares(redisClient redis.Cmdable,
 		IgnorePaths("/users/login").
 		IgnorePaths("/oauth2/wechat/callback").
 		IgnorePaths("/hello").
-		IgnorePaths("/digest/ai-news")
+		IgnorePaths("/digest/ai-news").
+		IgnorePaths("/authors/profile").
+		IgnorePaths("/authors/articles").
+		IgnorePaths("/tags/biz")
 	if viper.GetBool("web.enable_debug_routes") {
 		jwtBuilder.IgnorePaths("/test/metric")
 	}
@@ -144,14 +157,14 @@ func corsHdl() gin.HandlerFunc {
 		}
 	}
 	return cors.New(cors.Config{
-		AllowOrigins:    origins,
-		AllowWildcard:   allowWildcard,
-		AllowOriginFunc: corsAllowOriginFuncImplicitPort(origins),
-		AllowMethods:    []string{"POST", "GET", "OPTIONS", "PUT", "DELETE"},
-		AllowHeaders:    []string{"Content-Type", "AccessToken", "X-CSRF-Token", "Authorization", "Token"},
-		ExposeHeaders:   []string{"x-jwt-token", "x-refresh-token"},
+		AllowOrigins:     origins,
+		AllowWildcard:    allowWildcard,
+		AllowOriginFunc:  corsAllowOriginFuncImplicitPort(origins),
+		AllowMethods:     []string{"POST", "GET", "OPTIONS", "PUT", "DELETE"},
+		AllowHeaders:     []string{"Content-Type", "AccessToken", "X-CSRF-Token", "Authorization", "Token"},
+		ExposeHeaders:    []string{"x-jwt-token", "x-refresh-token"},
 		AllowCredentials: true,
-		MaxAge:          12 * time.Hour,
+		MaxAge:           12 * time.Hour,
 	})
 }
 

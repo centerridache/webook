@@ -55,7 +55,7 @@ func InitWebServer() *gin.Engine {
 	commentHandler := web.NewCommentHandler(nil, userService)
 	searchHandler := web.NewSearchHandler(nil)
 	aiNewsDigestHandler := web.NewAiNewsDigestHandler(gormDB)
-	engine := ioc.InitWebServer(v, userHandler, oAuth2WechatHandler, articleHandler, commentHandler, searchHandler, aiNewsDigestHandler, nil)
+	engine := ioc.InitWebServer(v, userHandler, oAuth2WechatHandler, articleHandler, commentHandler, searchHandler, aiNewsDigestHandler, nil, nil)
 	return engine
 }
 
