@@ -13,6 +13,7 @@ import (
 	followv1 "github.com/webook-project/webook/webook/api/proto/gen/follow/v1"
 	intrv1 "github.com/webook-project/webook/webook/api/proto/gen/intr/v1"
 	"github.com/webook-project/webook/webook/internal/domain"
+	"github.com/webook-project/webook/webook/internal/repository/cache"
 	"github.com/webook-project/webook/webook/internal/service"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/pkg/ginx"
@@ -27,6 +28,7 @@ type FeedHandler struct {
 	artSvc      service.ArticleService
 	userSvc     service.UserService
 	intrSvc     intrv1.InteractiveServiceClient
+	unreadStore cache.NoticeUnreadStore
 	l           logger.LoggerV1
 }
 
@@ -48,16 +50,66 @@ func NewFeedHandler(
 	}
 }
 
+func (h *FeedHandler) SetUnreadStore(store cache.NoticeUnreadStore) {
+	h.unreadStore = store
+}
+
 func (h *FeedHandler) RegisterRoutes(server *gin.Engine) {
 	g := server.Group("/feed")
 	g.POST("/list", ginx.WrapBodyAndToken[FeedListReq, ijwt.UserClaims](h.List))
+	g.GET("/unread", ginx.WrapToken[ijwt.UserClaims](h.Unread))
+	g.POST("/read", ginx.WrapToken[ijwt.UserClaims](h.MarkRead))
+}
+
+type FeedUnreadResp struct {
+	UnreadCount int64 `json:"unread_count"`
+}
+
+func (h *FeedHandler) Unread(ctx *gin.Context, uc ijwt.UserClaims) (ginx.Result, error) {
+	if h.unreadStore == nil {
+		return ginx.Result{Code: 0, Msg: "OK", Data: FeedUnreadResp{UnreadCount: 0}}, nil
+	}
+	reqCtx := context.Background()
+	if ctx != nil && ctx.Request != nil {
+		reqCtx = ctx.Request.Context()
+	}
+	rpcCtx, cancel := context.WithTimeout(reqCtx, 2*time.Second)
+	defer cancel()
+	cnt, err := h.unreadStore.Get(rpcCtx, uc.Id)
+	if err != nil {
+		if h.l != nil {
+			h.l.Error("获取未读通知数失败", logger.Int64("uid", uc.Id), logger.Error(err))
+		}
+		return ginx.Result{Code: 0, Msg: "OK", Data: FeedUnreadResp{UnreadCount: 0}}, nil
+	}
+	return ginx.Result{
+		Code: 0,
+		Msg:  "OK",
+		Data: FeedUnreadResp{UnreadCount: cnt},
+	}, nil
+}
+
+func (h *FeedHandler) MarkRead(ctx *gin.Context, uc ijwt.UserClaims) (ginx.Result, error) {
+	if h.unreadStore == nil {
+		return ginx.Result{Code: 0, Msg: "OK"}, nil
+	}
+	reqCtx := context.Background()
+	if ctx != nil && ctx.Request != nil {
+		reqCtx = ctx.Request.Context()
+	}
+	rpcCtx, cancel := context.WithTimeout(reqCtx, 2*time.Second)
+	defer cancel()
+	if err := h.unreadStore.Clear(rpcCtx, uc.Id); err != nil {
+		return ginx.Result{Code: 5, Msg: "清空未读通知数失败"}, err
+	}
+	return ginx.Result{Code: 0, Msg: "OK"}, nil
 }
 
 type FeedListReq struct {
 	// Timestamp 游标时间戳（Unix 秒）；传 0 时默认取当前时间之后的最新动态
 	Timestamp int64 `json:"timestamp"`
 	Limit     int64 `json:"limit"`
-	// Filter 可选过滤："all"（默认全部）| "article"（仅关注作者发文）| "notice"（仅收到的点赞/新粉丝互动）
+	// Filter 可选过滤："all"（默认全部）| "article"（仅关注作者发文）| "notice"（仅收到的点赞/新粉丝/评论回复互动）
 	Filter string `json:"filter"`
 }
 
@@ -69,18 +121,20 @@ type FeedListResp struct {
 }
 
 type FeedItemVO struct {
-	ID            int64  `json:"id"`
-	Type          string `json:"type"` // article_event | like_event | follow_event
-	Ctime         string `json:"ctime"`
-	Timestamp     int64  `json:"timestamp"`
-	ActorID       int64  `json:"actor_id"`
-	ActorName     string `json:"actor_name"`
-	ArticleID     int64  `json:"article_id,omitempty"`
-	ArticleTitle  string `json:"article_title,omitempty"`
-	ArticleBrief  string `json:"article_brief,omitempty"`
-	ReadCnt       int64  `json:"read_cnt,omitempty"`
-	LikeCnt       int64  `json:"like_cnt,omitempty"`
-	CollectCnt    int64  `json:"collect_cnt,omitempty"`
+	ID             int64  `json:"id"`
+	Type           string `json:"type"` // article_event | like_event | follow_event | comment_event
+	Ctime          string `json:"ctime"`
+	Timestamp      int64  `json:"timestamp"`
+	ActorID        int64  `json:"actor_id"`
+	ActorName      string `json:"actor_name"`
+	ArticleID      int64  `json:"article_id,omitempty"`
+	ArticleTitle   string `json:"article_title,omitempty"`
+	ArticleBrief   string `json:"article_brief,omitempty"`
+	CommentSnippet string `json:"comment_snippet,omitempty"`
+	IsReply        bool   `json:"is_reply,omitempty"`
+	ReadCnt        int64  `json:"read_cnt,omitempty"`
+	LikeCnt        int64  `json:"like_cnt,omitempty"`
+	CollectCnt     int64  `json:"collect_cnt,omitempty"`
 }
 
 func (h *FeedHandler) List(ctx *gin.Context, req FeedListReq, uc ijwt.UserClaims) (ginx.Result, error) {
@@ -139,10 +193,12 @@ func (h *FeedHandler) List(ctx *gin.Context, req FeedListReq, uc ijwt.UserClaims
 	}
 
 	type parsedEvt struct {
-		raw       *feedv1.FeedEvent
-		actorID   int64
-		articleID int64
-		extTitle  string
+		raw            *feedv1.FeedEvent
+		actorID        int64
+		articleID      int64
+		extTitle       string
+		commentSnippet string
+		isReply        bool
 	}
 
 	parsed := make([]parsedEvt, 0, len(rawEvents))
@@ -154,13 +210,15 @@ func (h *FeedHandler) List(ctx *gin.Context, req FeedListReq, uc ijwt.UserClaims
 		if filter == "article" && typ != "article_event" {
 			continue
 		}
-		if filter == "notice" && typ == "article_event" {
+		if filter == "notice" && typ != "like_event" && typ != "follow_event" && typ != "comment_event" {
 			continue
 		}
 		ext := make(map[string]string)
 		_ = json.Unmarshal([]byte(ev.GetContent()), &ext)
 
 		var actorID, articleID int64
+		var commentSnippet string
+		var isReply bool
 		switch typ {
 		case "article_event":
 			actorID, _ = strconv.ParseInt(ext["uid"], 10, 64)
@@ -170,6 +228,11 @@ func (h *FeedHandler) List(ctx *gin.Context, req FeedListReq, uc ijwt.UserClaims
 			articleID, _ = strconv.ParseInt(ext["bizId"], 10, 64)
 		case "follow_event":
 			actorID, _ = strconv.ParseInt(ext["follower"], 10, 64)
+		case "comment_event":
+			actorID, _ = strconv.ParseInt(ext["commenter"], 10, 64)
+			articleID, _ = strconv.ParseInt(ext["bizId"], 10, 64)
+			commentSnippet = ext["snippet"]
+			isReply = strings.EqualFold(strings.TrimSpace(ext["is_reply"]), "true")
 		default:
 			continue
 		}
@@ -181,10 +244,12 @@ func (h *FeedHandler) List(ctx *gin.Context, req FeedListReq, uc ijwt.UserClaims
 			aidSet[articleID] = struct{}{}
 		}
 		parsed = append(parsed, parsedEvt{
-			raw:       ev,
-			actorID:   actorID,
-			articleID: articleID,
-			extTitle:  ext["title"],
+			raw:            ev,
+			actorID:        actorID,
+			articleID:      articleID,
+			extTitle:       ext["title"],
+			commentSnippet: commentSnippet,
+			isReply:        isReply,
 		})
 		if int64(len(parsed)) >= limit {
 			break
@@ -242,13 +307,15 @@ func (h *FeedHandler) List(ctx *gin.Context, req FeedListReq, uc ijwt.UserClaims
 		}
 
 		vo := FeedItemVO{
-			ID:        pe.raw.GetId(),
-			Type:      pe.raw.GetType(),
-			Timestamp: ts,
-			Ctime:     timex.FormatAPIDateTime(time.Unix(ts, 0)),
-			ActorID:   pe.actorID,
-			ActorName: actorName,
-			ArticleID: pe.articleID,
+			ID:             pe.raw.GetId(),
+			Type:           pe.raw.GetType(),
+			Timestamp:      ts,
+			Ctime:          timex.FormatAPIDateTime(time.Unix(ts, 0)),
+			ActorID:        pe.actorID,
+			ActorName:      actorName,
+			ArticleID:      pe.articleID,
+			CommentSnippet: pe.commentSnippet,
+			IsReply:        pe.isReply,
 		}
 
 		if pe.articleID > 0 {

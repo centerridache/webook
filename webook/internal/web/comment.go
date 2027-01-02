@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	commentv1 "github.com/webook-project/webook/webook/api/proto/gen/comment/v1"
+	feedevt "github.com/webook-project/webook/webook/internal/events/feed"
 	"github.com/webook-project/webook/webook/internal/service"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/pkg/ginx"
@@ -45,12 +46,19 @@ func commentRequestContext(ctx *gin.Context) context.Context {
 }
 
 type CommentHandler struct {
-	client  commentv1.CommentServiceClient
-	userSvc service.UserService
+	client       commentv1.CommentServiceClient
+	userSvc      service.UserService
+	artSvc       service.ArticleService
+	feedProducer feedevt.Producer
 }
 
 func NewCommentHandler(client commentv1.CommentServiceClient, userSvc service.UserService) *CommentHandler {
 	return &CommentHandler{client: client, userSvc: userSvc}
+}
+
+func (h *CommentHandler) SetNotificationDeps(artSvc service.ArticleService, producer feedevt.Producer) {
+	h.artSvc = artSvc
+	h.feedProducer = producer
 }
 
 func (h *CommentHandler) RegisterRoutes(server *gin.Engine) {
@@ -133,7 +141,101 @@ func (h *CommentHandler) Create(ctx *gin.Context, req CreateCommentReq, uc ijwt.
 	if err != nil {
 		return ginx.Result{Code: 5, Msg: "评论服务暂不可用"}, err
 	}
+	if strings.EqualFold(strings.TrimSpace(req.Biz), "article") && h.feedProducer != nil {
+		notifyBaseCtx := context.WithoutCancel(baseCtx)
+		commenter := uc.Id
+		biz := req.Biz
+		bizID := req.BizID
+		rootID := req.RootCommentID
+		parentID := req.ParentCommentID
+		snippet := content
+		go h.notifyArticleComment(notifyBaseCtx, commenter, biz, bizID, rootID, parentID, snippet)
+	}
 	return ginx.Result{Msg: "OK"}, nil
+}
+
+func (h *CommentHandler) notifyArticleComment(
+	baseCtx context.Context,
+	commenter int64,
+	biz string,
+	articleID int64,
+	rootCommentID int64,
+	parentCommentID int64,
+	snippet string,
+) {
+	notifyCtx, cancel := context.WithTimeout(baseCtx, commentRPCTimeout)
+	defer cancel()
+
+	var articleAuthorID int64
+	var articleTitle string
+	if h.artSvc != nil {
+		if art, err := h.artSvc.GetPublishedById(notifyCtx, articleID, commenter); err == nil {
+			articleAuthorID = art.Author.Id
+			articleTitle = art.Title
+		}
+	}
+
+	var parentUID int64
+	if parentCommentID > 0 {
+		parentUID = h.resolveParentCommentUID(notifyCtx, biz, articleID, rootCommentID, parentCommentID)
+	}
+
+	// 1. 若为回复评论，通知父评论作者（跳过自己）
+	if parentUID > 0 && parentUID != commenter {
+		_ = h.feedProducer.ProduceArticleCommented(notifyCtx, commenter, parentUID, articleID, articleTitle, snippet, true)
+	}
+
+	// 2. 通知文章作者（跳过自己，且避免与父评论作者重复推送）
+	if articleAuthorID > 0 && articleAuthorID != commenter && articleAuthorID != parentUID {
+		_ = h.feedProducer.ProduceArticleCommented(notifyCtx, commenter, articleAuthorID, articleID, articleTitle, snippet, false)
+	}
+}
+
+func (h *CommentHandler) resolveParentCommentUID(
+	ctx context.Context,
+	biz string,
+	bizID int64,
+	rootCommentID int64,
+	parentCommentID int64,
+) int64 {
+	if h.client == nil || parentCommentID <= 0 {
+		return 0
+	}
+	if rootCommentID <= 0 || rootCommentID == parentCommentID {
+		resp, err := h.client.GetCommentList(ctx, &commentv1.CommentListRequest{
+			Biz:   biz,
+			Bizid: bizID,
+			MinId: parentCommentID + 1,
+			Limit: 5,
+		})
+		if err != nil {
+			return 0
+		}
+		for _, c := range resp.GetComments() {
+			if c != nil && c.GetId() == parentCommentID {
+				return c.GetUid()
+			}
+		}
+		return 0
+	}
+	maxID := parentCommentID - 1
+	if maxID < 0 {
+		maxID = 0
+	}
+	resp, err := h.client.GetMoreReplies(ctx, &commentv1.GetMoreRepliesRequest{
+		Rid:   rootCommentID,
+		MaxId: maxID,
+		Limit: 5,
+	})
+	if err != nil {
+		return 0
+	}
+	for _, r := range resp.GetReplies() {
+		if r != nil && r.GetId() == parentCommentID {
+			return r.GetUid()
+		}
+	}
+	return 0
 }
 
 func (h *CommentHandler) Delete(ctx *gin.Context, req DeleteCommentReq, uc ijwt.UserClaims) (ginx.Result, error) {

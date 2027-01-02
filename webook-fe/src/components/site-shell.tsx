@@ -4,6 +4,7 @@ import { EditOutlined, ReadOutlined } from '@ant-design/icons';
 import router from 'next/router';
 import AppLogo from '@/components/app-logo';
 import TopSearch from '@/components/top-search';
+import NoticeBell from '@/components/notice-bell';
 import UserNavMenu from '@/components/user-nav-menu';
 
 export type SiteShellProps = {
@@ -73,6 +74,7 @@ const SiteShell: React.FC<SiteShellProps> = ({
                                     我的文章
                                 </Button>
                             ) : null}
+                            <NoticeBell />
                             <UserNavMenu />
                         </div>
                     </div>

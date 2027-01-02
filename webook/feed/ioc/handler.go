@@ -10,9 +10,11 @@ func RegisterHandler(repo repository.FeedEventRepo, followClient followv1.Follow
 	articleHandler := service.NewArticleEventHandler(repo, followClient)
 	followHanlder := service.NewFollowEventHandler(repo)
 	likeHandler := service.NewLikeEventHandler(repo)
+	commentHandler := service.NewCommentEventHandler(repo)
 	return map[string]service.Handler{
 		service.ArticleEventName: articleHandler,
 		service.FollowEventName:  followHanlder,
 		service.LikeEventName:    likeHandler,
+		service.CommentEventName: commentHandler,
 	}
 }

@@ -7,19 +7,23 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	commentv1 "github.com/webook-project/webook/webook/api/proto/gen/comment/v1"
 	"github.com/webook-project/webook/webook/internal/domain"
+	svcmocks "github.com/webook-project/webook/webook/internal/service/mocks"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
+	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
 )
 
 type ctxTraceKey struct{}
 
 type stubCommentServiceClient struct {
+	mu           sync.Mutex
 	listCalls    int
 	repliesCalls int
 	createCalls  int
@@ -35,6 +39,8 @@ type stubCommentServiceClient struct {
 }
 
 func (s *stubCommentServiceClient) GetCommentList(ctx context.Context, in *commentv1.CommentListRequest, _ ...grpc.CallOption) (*commentv1.CommentListResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.listCalls++
 	s.lastCtx = ctx
 	s.lastListReq = in
@@ -48,11 +54,15 @@ func (s *stubCommentServiceClient) GetCommentList(ctx context.Context, in *comme
 }
 
 func (s *stubCommentServiceClient) DeleteComment(ctx context.Context, _ *commentv1.DeleteCommentRequest, _ ...grpc.CallOption) (*commentv1.DeleteCommentResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.lastCtx = ctx
 	return &commentv1.DeleteCommentResponse{}, s.err
 }
 
 func (s *stubCommentServiceClient) CreateComment(ctx context.Context, in *commentv1.CreateCommentRequest, _ ...grpc.CallOption) (*commentv1.CreateCommentResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.createCalls++
 	s.lastCtx = ctx
 	s.lastCreateReq = in
@@ -60,6 +70,8 @@ func (s *stubCommentServiceClient) CreateComment(ctx context.Context, in *commen
 }
 
 func (s *stubCommentServiceClient) GetMoreReplies(ctx context.Context, in *commentv1.GetMoreRepliesRequest, _ ...grpc.CallOption) (*commentv1.GetMoreRepliesResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.repliesCalls++
 	s.lastCtx = ctx
 	s.lastRepliesReq = in
@@ -312,4 +324,258 @@ func TestCommentHandler_FillNicknames_DeduplicatesUIDsAndPropagatesContext(t *te
 	assert.Equal(t, map[int64]int{101: 1, 102: 1}, userSvc.profileCnt, "each unique positive UID must be queried strictly once")
 	assert.Equal(t, "trace-nick", userSvc.lastCtx.Value(ctxTraceKey{}))
 	assert.True(t, userSvc.hasDeadline, "Profile lookup context must carry timeout deadline")
+}
+
+type recordedCommentEvent struct {
+	commenter   int64
+	recipientID int64
+	aid         int64
+	title       string
+	snippet     string
+	isReply     bool
+}
+
+type spyCommentFeedProducer struct {
+	mu     sync.Mutex
+	events []recordedCommentEvent
+}
+
+func (s *spyCommentFeedProducer) ProduceArticlePublished(context.Context, int64, int64, string) error {
+	return nil
+}
+func (s *spyCommentFeedProducer) ProduceArticleLiked(context.Context, int64, int64, int64, string) error {
+	return nil
+}
+func (s *spyCommentFeedProducer) ProduceUserFollowed(context.Context, int64, int64) error {
+	return nil
+}
+func (s *spyCommentFeedProducer) ProduceArticleCommented(_ context.Context, commenter, recipientId, aid int64, title, snippet string, isReply bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, recordedCommentEvent{
+		commenter:   commenter,
+		recipientID: recipientId,
+		aid:         aid,
+		title:       title,
+		snippet:     snippet,
+		isReply:     isReply,
+	})
+	return nil
+}
+
+func (s *spyCommentFeedProducer) snapshot() []recordedCommentEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]recordedCommentEvent, len(s.events))
+	copy(out, s.events)
+	return out
+}
+
+func TestCommentHandler_Create_Notifications(t *testing.T) {
+	prev := moderationCfgSnapshot.Load()
+	t.Cleanup(func() { moderationCfgSnapshot.Store(prev) })
+	cfg := defaultModerationConfig()
+	moderationCfgSnapshot.Store(&cfg)
+
+	t.Run("top-level comment notifies article author", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		client := &stubCommentServiceClient{}
+		artSvc := svcmocks.NewMockArticleService(ctrl)
+		artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(88), int64(20)).Return(domain.Article{
+			Id:     88,
+			Title:  "Go 并发编程指南",
+			Author: domain.Author{Id: 10},
+		}, nil)
+		producer := &spyCommentFeedProducer{}
+
+		h := NewCommentHandler(client, nil)
+		h.SetNotificationDeps(artSvc, producer)
+
+		res, err := h.Create(newTestGinContextWithTrace("trace-top"), CreateCommentReq{
+			Biz:     "article",
+			BizID:   88,
+			Content: "写得非常清晰！",
+		}, ijwt.UserClaims{Id: 20})
+		require.NoError(t, err)
+		assert.Equal(t, 0, res.Code)
+
+		require.Eventually(t, func() bool {
+			return len(producer.snapshot()) == 1
+		}, time.Second, 10*time.Millisecond)
+
+		evts := producer.snapshot()
+		assert.Equal(t, recordedCommentEvent{
+			commenter:   20,
+			recipientID: 10,
+			aid:         88,
+			title:       "Go 并发编程指南",
+			snippet:     "写得非常清晰！",
+			isReply:     false,
+		}, evts[0])
+	})
+
+	t.Run("reply to top-level comment notifies parent author and distinct article author", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		client := &stubCommentServiceClient{
+			listResp: &commentv1.CommentListResponse{
+				Comments: []*commentv1.Comment{
+					{Id: 500, Uid: 30},
+				},
+			},
+		}
+		artSvc := svcmocks.NewMockArticleService(ctrl)
+		artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(88), int64(40)).Return(domain.Article{
+			Id:     88,
+			Title:  "Go 并发编程指南",
+			Author: domain.Author{Id: 10},
+		}, nil)
+		producer := &spyCommentFeedProducer{}
+
+		h := NewCommentHandler(client, nil)
+		h.SetNotificationDeps(artSvc, producer)
+
+		res, err := h.Create(newTestGinContextWithTrace("trace-reply-top"), CreateCommentReq{
+			Biz:             "article",
+			BizID:           88,
+			Content:         "完全同意你的观点",
+			RootCommentID:   500,
+			ParentCommentID: 500,
+		}, ijwt.UserClaims{Id: 40})
+		require.NoError(t, err)
+		assert.Equal(t, 0, res.Code)
+
+		require.Eventually(t, func() bool {
+			return len(producer.snapshot()) == 2
+		}, time.Second, 10*time.Millisecond)
+
+		evts := producer.snapshot()
+		assert.Equal(t, recordedCommentEvent{
+			commenter:   40,
+			recipientID: 30,
+			aid:         88,
+			title:       "Go 并发编程指南",
+			snippet:     "完全同意你的观点",
+			isReply:     true,
+		}, evts[0])
+		assert.Equal(t, recordedCommentEvent{
+			commenter:   40,
+			recipientID: 10,
+			aid:         88,
+			title:       "Go 并发编程指南",
+			snippet:     "完全同意你的观点",
+			isReply:     false,
+		}, evts[1])
+
+		client.mu.Lock()
+		require.NotNil(t, client.lastListReq)
+		assert.Equal(t, int64(501), client.lastListReq.GetMinId())
+		client.mu.Unlock()
+	})
+
+	t.Run("nested reply deduplicates when parent author is article author", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		client := &stubCommentServiceClient{
+			repliesResp: &commentv1.GetMoreRepliesResponse{
+				Replies: []*commentv1.Comment{
+					{Id: 505, Uid: 10},
+				},
+			},
+		}
+		artSvc := svcmocks.NewMockArticleService(ctrl)
+		artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(88), int64(40)).Return(domain.Article{
+			Id:     88,
+			Title:  "Go 并发编程指南",
+			Author: domain.Author{Id: 10},
+		}, nil)
+		producer := &spyCommentFeedProducer{}
+
+		h := NewCommentHandler(client, nil)
+		h.SetNotificationDeps(artSvc, producer)
+
+		res, err := h.Create(newTestGinContextWithTrace("trace-nested"), CreateCommentReq{
+			Biz:             "article",
+			BizID:           88,
+			Content:         "谢谢作者解答",
+			RootCommentID:   500,
+			ParentCommentID: 505,
+		}, ijwt.UserClaims{Id: 40})
+		require.NoError(t, err)
+		assert.Equal(t, 0, res.Code)
+
+		require.Eventually(t, func() bool {
+			return len(producer.snapshot()) == 1
+		}, time.Second, 10*time.Millisecond)
+		// Ensure no duplicate second notification arrives
+		time.Sleep(50 * time.Millisecond)
+
+		evts := producer.snapshot()
+		require.Len(t, evts, 1)
+		assert.Equal(t, int64(10), evts[0].recipientID)
+		assert.True(t, evts[0].isReply)
+
+		client.mu.Lock()
+		require.NotNil(t, client.lastRepliesReq)
+		assert.Equal(t, int64(500), client.lastRepliesReq.GetRid())
+		assert.Equal(t, int64(504), client.lastRepliesReq.GetMaxId())
+		client.mu.Unlock()
+	})
+
+	t.Run("self-comment and self-reply send zero notifications", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		doneCh := make(chan struct{}, 2)
+		client := &stubCommentServiceClient{
+			listResp: &commentv1.CommentListResponse{
+				Comments: []*commentv1.Comment{
+					{Id: 600, Uid: 10},
+				},
+			},
+		}
+		artSvc := svcmocks.NewMockArticleService(ctrl)
+		artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(88), int64(10)).DoAndReturn(
+			func(context.Context, int64, int64) (domain.Article, error) {
+				doneCh <- struct{}{}
+				return domain.Article{Id: 88, Title: "作者自己的文章", Author: domain.Author{Id: 10}}, nil
+			},
+		).Times(2)
+		producer := &spyCommentFeedProducer{}
+
+		h := NewCommentHandler(client, nil)
+		h.SetNotificationDeps(artSvc, producer)
+
+		// Self top-level comment
+		_, err := h.Create(newTestGinContextWithTrace("trace-self-1"), CreateCommentReq{
+			Biz:     "article",
+			BizID:   88,
+			Content: "补充一下背景",
+		}, ijwt.UserClaims{Id: 10})
+		require.NoError(t, err)
+
+		// Self reply to own comment on own article
+		_, err = h.Create(newTestGinContextWithTrace("trace-self-2"), CreateCommentReq{
+			Biz:             "article",
+			BizID:           88,
+			Content:         "再补充一点",
+			RootCommentID:   600,
+			ParentCommentID: 600,
+		}, ijwt.UserClaims{Id: 10})
+		require.NoError(t, err)
+
+		for i := 0; i < 2; i++ {
+			select {
+			case <-doneCh:
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for async notification lookup")
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+		assert.Empty(t, producer.snapshot())
+	})
 }

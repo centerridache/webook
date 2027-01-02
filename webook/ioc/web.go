@@ -10,6 +10,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/viper"
+	commentv1 "github.com/webook-project/webook/webook/api/proto/gen/comment/v1"
+	feedv1 "github.com/webook-project/webook/webook/api/proto/gen/feed/v1"
 	followv1 "github.com/webook-project/webook/webook/api/proto/gen/follow/v1"
 	intrv1 "github.com/webook-project/webook/webook/api/proto/gen/intr/v1"
 	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
@@ -42,6 +44,31 @@ func InitArticleHandler(
 	h := web.NewArticleHandler(svc, intrSvc, l, rankingRepo, followSvc, rewardSvc)
 	h.SetFeedProducer(feedProducer)
 	h.SetSeenStore(seenStore)
+	return h
+}
+
+func InitCommentHandler(
+	client commentv1.CommentServiceClient,
+	userSvc service.UserService,
+	artSvc service.ArticleService,
+	feedProducer feedevt.Producer,
+) *web.CommentHandler {
+	h := web.NewCommentHandler(client, userSvc)
+	h.SetNotificationDeps(artSvc, feedProducer)
+	return h
+}
+
+func InitFeedHandler(
+	feedClient feedv1.FeedSvcClient,
+	followSvc followv1.FollowServiceClient,
+	artSvc service.ArticleService,
+	userSvc service.UserService,
+	intrSvc intrv1.InteractiveServiceClient,
+	l logger2.LoggerV1,
+	unreadStore cache.NoticeUnreadStore,
+) *web.FeedHandler {
+	h := web.NewFeedHandler(feedClient, followSvc, artSvc, userSvc, intrSvc, l)
+	h.SetUnreadStore(unreadStore)
 	return h
 }
 

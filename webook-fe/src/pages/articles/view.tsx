@@ -331,6 +331,16 @@ function Page() {
         commentsRef.current = comments;
     }, [comments]);
 
+    useEffect(() => {
+        if (loading || !data || typeof window === 'undefined') return;
+        if (window.location.hash === '#comments') {
+            const el = document.getElementById('comments');
+            if (el) {
+                el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        }
+    }, [loading, data]);
+
     const ensureLoggedInForAction = () => {
         if (typeof window !== 'undefined' && !localStorage.getItem('token')) {
             messageRef.current.info('请先登录后再参与点赞、收藏或评论互动');
@@ -690,7 +700,7 @@ function Page() {
                         ) : null}
                     </Space>
                 </Card>
-                <Card bordered={false} className="article-view-card webook-comments-card" style={{ marginTop: 20 }} bodyStyle={{ padding: 0 }}>
+                <Card id="comments" bordered={false} className="article-view-card webook-comments-card" style={{ marginTop: 20 }} bodyStyle={{ padding: 0 }}>
                     <header className="webook-comments-head">
                         <div className="webook-comments-head__left">
                             <div className="webook-comments-head__icon-wrap" aria-hidden>

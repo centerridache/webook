@@ -8,14 +8,16 @@ import {
     GlobalOutlined,
     HeartOutlined,
     LikeOutlined,
+    MessageOutlined,
     PlusOutlined,
     ReloadOutlined,
     TeamOutlined,
     UserAddOutlined,
 } from '@ant-design/icons';
 import axios from '@/axios/axios';
-import router from 'next/router';
+import { useRouter } from 'next/router';
 import SiteShell from '@/components/site-shell';
+import { NOTICE_READ_EVENT } from '@/components/notice-bell';
 import WebookLoader from '@/components/webook-loader';
 import ReleaseUpdateNotice from '@/components/release-update-notice';
 import { formatServerDateTimeForDisplay } from '@/utils/serverTime';
@@ -45,9 +47,9 @@ interface DigestPayload {
 
 type FeedTabMode = 'recommend' | 'following' | 'notice';
 
-interface FeedEventItem {
+interface FeedItemVO {
     id: number;
-    type: 'article_event' | 'like_event' | 'follow_event' | string;
+    type: 'article_event' | 'like_event' | 'follow_event' | 'comment_event' | string;
     ctime: string;
     timestamp: number;
     actor_id: number;
@@ -55,19 +57,22 @@ interface FeedEventItem {
     article_id?: number;
     article_title?: string;
     article_brief?: string;
+    comment_snippet?: string;
+    is_reply?: boolean;
     read_cnt?: number;
     like_cnt?: number;
     collect_cnt?: number;
 }
 
 interface FeedListPayload {
-    items: FeedEventItem[];
+    items: FeedItemVO[];
     next_timestamp: number;
     has_more: boolean;
     followee_count: number;
 }
 
 const HomePage = () => {
+    const router = useRouter();
     const { message } = App.useApp();
     const [activeTab, setActiveTab] = useState<FeedTabMode>('recommend');
 
@@ -78,7 +83,7 @@ const HomePage = () => {
     // 关注动态 & 互动提醒状态（Feed 微服务推拉聚合）
     const [feedLoading, setFeedLoading] = useState(false);
     const [feedLoadingMore, setFeedLoadingMore] = useState(false);
-    const [feedItems, setFeedItems] = useState<FeedEventItem[]>([]);
+    const [feedItems, setFeedItems] = useState<FeedItemVO[]>([]);
     const [feedCursor, setFeedCursor] = useState<number>(0);
     const [feedHasMore, setFeedHasMore] = useState(false);
     const [followeeCount, setFolloweeCount] = useState<number>(0);
@@ -188,26 +193,85 @@ const HomePage = () => {
 
     const [isAnonymousFeed, setIsAnonymousFeed] = useState(false);
 
-    const handleSwitchTab = (tab: FeedTabMode) => {
-        feedReqSeqRef.current += 1;
-        setActiveTab(tab);
-        if (tab === 'following' || tab === 'notice') {
-            if (typeof window !== 'undefined' && !localStorage.getItem('token')) {
-                setIsAnonymousFeed(true);
+    const markNoticesRead = useCallback(() => {
+        if (typeof window === 'undefined' || !localStorage.getItem('token')) {
+            return;
+        }
+        window.dispatchEvent(new CustomEvent(NOTICE_READ_EVENT));
+        void axios.post('/feed/read').catch(() => {});
+    }, []);
+
+    const activateTab = useCallback(
+        (tab: FeedTabMode) => {
+            feedReqSeqRef.current += 1;
+            setActiveTab(tab);
+            if (tab === 'following' || tab === 'notice') {
+                if (typeof window !== 'undefined' && !localStorage.getItem('token')) {
+                    setIsAnonymousFeed(true);
+                    setFeedItems([]);
+                    setFeedHasMore(false);
+                    setFeedLoading(false);
+                    setFeedLoadingMore(false);
+                    return;
+                }
+                setIsAnonymousFeed(false);
                 setFeedItems([]);
+                setFeedCursor(0);
                 setFeedHasMore(false);
+                if (tab === 'notice') {
+                    markNoticesRead();
+                }
+                void loadFeedStream(tab, 0, false);
+            } else {
                 setFeedLoading(false);
                 setFeedLoadingMore(false);
-                return;
             }
-            setIsAnonymousFeed(false);
-            setFeedItems([]);
-            setFeedCursor(0);
-            setFeedHasMore(false);
-            void loadFeedStream(tab, 0, false);
-        } else {
-            setFeedLoading(false);
-            setFeedLoadingMore(false);
+        },
+        [loadFeedStream, markNoticesRead],
+    );
+
+    const rawTabQuery = router.query.tab;
+    const tabQuery =
+        typeof rawTabQuery === 'string'
+            ? rawTabQuery
+            : Array.isArray(rawTabQuery)
+            ? rawTabQuery[0]
+            : undefined;
+    const lastHandledTabQueryRef = useRef<string | undefined>(undefined);
+
+    useEffect(() => {
+        if (!router.isReady) {
+            return;
+        }
+        if (!tabQuery) {
+            lastHandledTabQueryRef.current = undefined;
+            return;
+        }
+        if (tabQuery === lastHandledTabQueryRef.current) {
+            return;
+        }
+        lastHandledTabQueryRef.current = tabQuery;
+        if (tabQuery === 'notice') {
+            activateTab('notice');
+        } else if (tabQuery === 'follow' || tabQuery === 'following') {
+            activateTab('following');
+        } else if (tabQuery === 'recommend') {
+            activateTab('recommend');
+        }
+    }, [router.isReady, tabQuery, activateTab]);
+
+    const handleSwitchTab = (tab: FeedTabMode) => {
+        activateTab(tab);
+        if (tabQuery) {
+            const nextTabQuery =
+                tab === 'notice'
+                    ? 'notice'
+                    : tab === 'following'
+                    ? 'follow'
+                    : undefined;
+            lastHandledTabQueryRef.current = nextTabQuery;
+            const nextUrl = nextTabQuery ? `/?tab=${nextTabQuery}` : '/';
+            void router.replace(nextUrl, undefined, { shallow: true });
         }
     };
 
@@ -294,7 +358,7 @@ const HomePage = () => {
                                         ? '多路召回精选站内文章，点击即可阅读全文'
                                         : activeTab === 'following'
                                         ? `推拉结合关注时间线${followeeCount > 0 ? ` · 已关注 ${followeeCount} 位创作者` : ''}`
-                                        : '谁赞了你的文章或新关注了你'}
+                                        : '谁评论、点赞了你的文章或新关注了你'}
                                 </p>
                             </div>
                             {activeTab === 'recommend' ? (
@@ -419,7 +483,7 @@ const HomePage = () => {
                                             ? followeeCount === 0
                                                 ? '你还没有关注任何创作者，去推荐流点开文章关注喜欢的作者吧'
                                                 : '你关注的创作者近期还没有发布新文章'
-                                            : '暂时还没有收到新的点赞或关注提醒'
+                                            : '暂时还没有收到新的评论、点赞或关注提醒'
                                     }
                                 >
                                     {activeTab === 'following' ? (
@@ -487,18 +551,77 @@ const HomePage = () => {
                                             );
                                         }
 
+                                        if (ev.type === 'comment_event') {
+                                            const snippet = ev.comment_snippet?.trim();
+                                            const targetUrl = ev.article_id
+                                                ? `/articles/view?id=${ev.article_id}#comments`
+                                                : '';
+                                            return (
+                                                <article
+                                                    key={`cmt-${ev.id}-${ev.timestamp}-${idx}`}
+                                                    className="wb-article-card"
+                                                    onClick={() => {
+                                                        if (targetUrl) {
+                                                            router.push(targetUrl);
+                                                        }
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === 'Enter' && targetUrl) {
+                                                            router.push(targetUrl);
+                                                        }
+                                                    }}
+                                                    role={targetUrl ? 'button' : undefined}
+                                                    tabIndex={targetUrl ? 0 : undefined}
+                                                >
+                                                    <div className="wb-article-card__top">
+                                                        <span className="wb-pill wb-pill--comment">
+                                                            <MessageOutlined />{' '}
+                                                            {ev.is_reply ? '回复' : '评论'}
+                                                        </span>
+                                                        {ev.ctime ? (
+                                                            <time className="wb-article-card__time">{ev.ctime}</time>
+                                                        ) : null}
+                                                    </div>
+                                                    <h3 className="wb-article-card__title">
+                                                        {`${ev.actor_name || `用户 #${ev.actor_id}`} ${
+                                                            ev.is_reply ? '回复了你的评论' : '评论了你的文章'
+                                                        }`}
+                                                    </h3>
+                                                    <p className="wb-article-card__abstract">
+                                                        《{ev.article_title || '未命名文章'}》
+                                                    </p>
+                                                    {snippet ? (
+                                                        <blockquote className="wb-feed-comment-quote">
+                                                            {snippet}
+                                                        </blockquote>
+                                                    ) : null}
+                                                </article>
+                                            );
+                                        }
+
                                         const isLike = ev.type === 'like_event';
+                                        const canNavigate =
+                                            (isLike && Boolean(ev.article_id)) ||
+                                            (!isLike && ev.actor_id > 0);
+                                        const navigateNotice = () => {
+                                            if (isLike && ev.article_id) {
+                                                router.push(`/articles/view?id=${ev.article_id}`);
+                                            } else if (!isLike && ev.actor_id > 0) {
+                                                router.push(`/authors/view?id=${ev.actor_id}`);
+                                            }
+                                        };
                                         return (
                                             <article
                                                 key={`ntc-${ev.id}-${ev.timestamp}-${idx}`}
                                                 className="wb-article-card"
-                                                onClick={() => {
-                                                    if (isLike && ev.article_id) {
-                                                        router.push(`/articles/view?id=${ev.article_id}`);
+                                                onClick={navigateNotice}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter' && canNavigate) {
+                                                        navigateNotice();
                                                     }
                                                 }}
-                                                role={isLike && ev.article_id ? 'button' : undefined}
-                                                tabIndex={isLike && ev.article_id ? 0 : undefined}
+                                                role={canNavigate ? 'button' : undefined}
+                                                tabIndex={canNavigate ? 0 : undefined}
                                             >
                                                 <div className="wb-article-card__top">
                                                     <span className="wb-pill wb-pill--hot">
