@@ -2,19 +2,31 @@
 
 import (
 	"context"
+
 	pmtv1 "github.com/webook-project/webook/webook/api/proto/gen/payment/v1"
 	"github.com/webook-project/webook/webook/payment/domain"
 	"github.com/webook-project/webook/webook/payment/service/wechat"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+type nativePaymentService interface {
+	Prepay(ctx context.Context, pmt domain.Payment) (string, error)
+	GetPayment(ctx context.Context, bizTradeId string) (domain.Payment, error)
+}
 
 type WechatServiceServer struct {
 	pmtv1.UnimplementedWechatPaymentServiceServer
-	svc *wechat.NativePaymentService
+	svc nativePaymentService
 }
 
 func NewWechatServiceServer(svc *wechat.NativePaymentService) *WechatServiceServer {
-	return &WechatServiceServer{svc: svc}
+	s := &WechatServiceServer{}
+	if svc != nil {
+		s.svc = svc
+	}
+	return s
 }
 
 func (s *WechatServiceServer) Register(server *grpc.Server) {
@@ -31,24 +43,23 @@ func (s *WechatServiceServer) GetPayment(ctx context.Context, req *pmtv1.GetPaym
 	}, nil
 }
 
-// 根据 type 来分发
-//func (s *WechatServiceServer) NativePrePay(ctx context.Context, request *pmtv1.PrePayRequest) (*pmtv1.NativePrePayResponse, error) {
-//	switch request.Type {
-//	case "native":
-//		return s.svc.Prepay()
-//	case "jsapi":
-//		// 掉另外一个方法
-//	}
-//}
-
 func (s *WechatServiceServer) NativePrePay(ctx context.Context, request *pmtv1.PrePayRequest) (*pmtv1.NativePrePayResponse, error) {
+	if request == nil || request.GetAmt() == nil {
+		return nil, status.Error(codes.InvalidArgument, "amount must not be nil")
+	}
+	if request.GetAmt().GetTotal() <= 0 {
+		return nil, status.Error(codes.InvalidArgument, "amount total must be positive")
+	}
+	if request.GetBizTradeNo() == "" {
+		return nil, status.Error(codes.InvalidArgument, "biz_trade_no must not be empty")
+	}
 	codeURL, err := s.svc.Prepay(ctx, domain.Payment{
 		Amt: domain.Amount{
-			Currency: request.Amt.Currency,
-			Total:    request.Amt.Total,
+			Currency: request.GetAmt().GetCurrency(),
+			Total:    request.GetAmt().GetTotal(),
 		},
-		BizTradeNO:  request.BizTradeNo,
-		Description: request.Description,
+		BizTradeNO:  request.GetBizTradeNo(),
+		Description: request.GetDescription(),
 	})
 	if err != nil {
 		return nil, err

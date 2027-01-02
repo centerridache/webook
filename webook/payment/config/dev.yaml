@@ -1,6 +1,9 @@
 http:
   addr: ":8070"
 
+wechat:
+  notify_url: "http://localhost:8070/pay/callback"
+
 db:
   dsn: "root:root@tcp(localhost:13316)/webook_payment"
 

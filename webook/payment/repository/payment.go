@@ -29,12 +29,25 @@ func (p *paymentRepository) FindExpiredPayment(ctx context.Context, offset int, 
 	return res, nil
 }
 
+func (p *paymentRepository) FindExpiredPaymentByID(ctx context.Context, lastID int64, limit int, t time.Time) ([]domain.Payment, error) {
+	pmts, err := p.dao.FindExpiredPaymentByID(ctx, lastID, limit, t)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]domain.Payment, 0, len(pmts))
+	for _, pmt := range pmts {
+		res = append(res, p.toDomain(pmt))
+	}
+	return res, nil
+}
+
 func (p *paymentRepository) AddPayment(ctx context.Context, pmt domain.Payment) error {
 	return p.dao.Insert(ctx, p.toEntity(pmt))
 }
 
 func (p *paymentRepository) toDomain(pmt dao.Payment) domain.Payment {
 	return domain.Payment{
+		Id: pmt.Id,
 		Amt: domain.Amount{
 			Currency: pmt.Currency,
 			Total:    pmt.Amt,

@@ -14,3 +14,10 @@ grpc:
 etcd:
   endpoints:
     - "localhost:12379"
+
+redis:
+  addr: "localhost:6379"
+
+kafka:
+  addrs:
+    - "127.0.0.1:9094"

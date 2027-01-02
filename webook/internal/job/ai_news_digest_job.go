@@ -2,6 +2,7 @@
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	htmlpkg "html"
 	"io"
@@ -11,20 +12,39 @@ import (
 	"strings"
 	"time"
 
+	rlock "github.com/gotomicro/redis-lock"
 	"github.com/webook-project/webook/webook/internal/repository/dao"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	"github.com/spf13/viper"
 	"gorm.io/gorm"
 )
 
+const (
+	aiNewsDigestLockKey = "rlock:cron_job:ai_news_digest"
+	aiNewsDigestLockTTL = 4 * time.Minute
+)
+
 // AINewsDigestJob 定时抓取 Zeli 中文首页上的条目（标题、原文 url、卡片内中文摘要），供 GET /digest/ai-news 展示。
 type AINewsDigestJob struct {
-	db *gorm.DB
-	l  logger.LoggerV1
+	db         *gorm.DB
+	l          logger.LoggerV1
+	lockClient *rlock.Client
+	lockKey    string
+	lockTTL    time.Duration
 }
 
 func NewAINewsDigestJob(db *gorm.DB, l logger.LoggerV1) *AINewsDigestJob {
-	return &AINewsDigestJob{db: db, l: l}
+	return &AINewsDigestJob{
+		db:      db,
+		l:       l,
+		lockKey: aiNewsDigestLockKey,
+		lockTTL: aiNewsDigestLockTTL,
+	}
+}
+
+// SetLockClient 注入可选分布式锁客户端（保持构造函数向后兼容）。
+func (a *AINewsDigestJob) SetLockClient(client *rlock.Client) {
+	a.lockClient = client
 }
 
 func (a *AINewsDigestJob) Name() string {
@@ -35,6 +55,39 @@ func (a *AINewsDigestJob) Run() error {
 	if !viper.GetBool("jobs.ai_news_digest.enable") {
 		return nil
 	}
+	if a.lockClient != nil {
+		lockKey := a.lockKey
+		if lockKey == "" {
+			lockKey = aiNewsDigestLockKey
+		}
+		lockTTL := a.lockTTL
+		if lockTTL <= 0 {
+			lockTTL = aiNewsDigestLockTTL
+		}
+		lockCtx, lockCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		lock, err := a.lockClient.TryLock(lockCtx, lockKey, lockTTL)
+		lockCancel()
+		if err != nil {
+			if errors.Is(err, rlock.ErrFailedToPreemptLock) {
+				if a.l != nil {
+					a.l.Info("AI 新闻速递任务未抢到分布式锁，跳过本次执行", logger.String("key", lockKey))
+				}
+				return nil
+			}
+			if a.l != nil {
+				a.l.Warn("AI 新闻速递任务获取分布式锁失败", logger.String("key", lockKey), logger.Error(err))
+			}
+			return err
+		}
+		defer func() {
+			unlockCtx, unlockCancel := context.WithTimeout(context.Background(), time.Second)
+			defer unlockCancel()
+			if uErr := lock.Unlock(unlockCtx); uErr != nil && !errors.Is(uErr, rlock.ErrLockNotHold) && a.l != nil {
+				a.l.Warn("释放 AI 新闻速递分布式锁失败", logger.String("key", lockKey), logger.Error(uErr))
+			}
+		}()
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
@@ -86,12 +139,14 @@ func (a *AINewsDigestJob) Run() error {
 		if err := tx.Create(&rows).Error; err != nil {
 			return err
 		}
-		a.l.Info("AI 新闻速递抓取完成",
-			logger.String("source", "zeli"),
-			logger.String("zeli_url", pageURL),
-			logger.Int64("batch_id", batchID),
-			logger.Int64("items", int64(len(rows))),
-			logger.Int64("scanned_hn_links", int64(scanned)))
+		if a.l != nil {
+			a.l.Info("AI 新闻速递抓取完成",
+				logger.String("source", "zeli"),
+				logger.String("zeli_url", pageURL),
+				logger.Int64("batch_id", batchID),
+				logger.Int64("items", int64(len(rows))),
+				logger.Int64("scanned_hn_links", int64(scanned)))
+		}
 		return nil
 	})
 }

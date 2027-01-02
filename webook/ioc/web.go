@@ -44,6 +44,7 @@ func InitWebServer(
 		panic(err)
 	}
 	server.Use(mdls...)
+	server.Static("/uploads", web.ResolveUploadDir())
 	userHdl.RegisterRoutes(server)
 	articleHdl.RegisterRoutes(server)
 	if commentHdl != nil {
@@ -146,7 +147,8 @@ func InitMiddlewares(
 		IgnorePaths("/comments/list").
 		IgnorePaths("/comments/replies").
 		IgnorePaths("/search").
-		IgnoreGETPrefix("/articles/pub/")
+		IgnoreGETPrefix("/articles/pub/").
+		IgnoreGETPrefix("/uploads/")
 	if viper.GetBool("web.enable_debug_routes") {
 		jwtBuilder.IgnorePaths("/test/metric")
 	}

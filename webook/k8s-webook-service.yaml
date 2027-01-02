@@ -33,6 +33,25 @@ spec:
       containers:
         - name: webook
           image: webook/webook:v0.0.1
+          args:
+            - "--config=/app/config/k8s.yaml"
+          env:
+            - name: WEBOOK_ENV
+              value: "prod"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: WEBOOK_JWT_AT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: webook-secrets
+                  key: jwt-at-key
+            - name: WEBOOK_JWT_RT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: webook-secrets
+                  key: jwt-rt-key
           ports:
             - name: http
               containerPort: 8080

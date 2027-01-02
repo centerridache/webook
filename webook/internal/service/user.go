@@ -3,8 +3,10 @@
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/webook-project/webook/webook/internal/domain"
+	userevt "github.com/webook-project/webook/webook/internal/events/user"
 	"github.com/webook-project/webook/webook/internal/repository"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	"go.uber.org/zap"
@@ -32,8 +34,61 @@ type UserService interface {
 }
 
 type UserServiceStruct struct {
-	repo repository.UserRepository
-	l    logger.LoggerV1
+	repo               repository.UserRepository
+	l                  logger.LoggerV1
+	searchSyncProducer userevt.Producer
+}
+
+// SetSearchSyncProducer 注入可选的用户搜索索引同步事件生产者（保持构造函数向后兼容）。
+func (svc *UserServiceStruct) SetSearchSyncProducer(p userevt.Producer) {
+	svc.searchSyncProducer = p
+}
+
+func (svc *UserServiceStruct) emitUserSyncAsync(ctx context.Context, u domain.User, hydrateByID bool) {
+	if svc.searchSyncProducer == nil {
+		return
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	go func(user domain.User) {
+		syncCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+		defer cancel()
+
+		if user.Id <= 0 && svc.repo != nil {
+			if user.Email != "" {
+				if found, err := svc.repo.FindByEmail(syncCtx, user.Email); err == nil && found.Id > 0 {
+					user = found
+				}
+			} else if user.Phone != "" {
+				if found, err := svc.repo.FindByPhone(syncCtx, user.Phone); err == nil && found.Id > 0 {
+					user = found
+				}
+			}
+		} else if hydrateByID && user.Id > 0 && svc.repo != nil && (user.Email == "" || user.Phone == "") {
+			if found, err := svc.repo.FindById(syncCtx, user.Id); err == nil && found.Id > 0 {
+				if user.Nickname != "" {
+					found.Nickname = user.Nickname
+				}
+				user = found
+			}
+		}
+
+		if user.Id <= 0 {
+			return
+		}
+		if err := svc.searchSyncProducer.ProduceSyncUserEvent(syncCtx, userevt.SyncUserEvent{
+			Id:       user.Id,
+			Email:    user.Email,
+			Phone:    user.Phone,
+			Nickname: user.Nickname,
+		}); err != nil && svc.l != nil {
+			svc.l.Error("同步用户搜索索引事件失败",
+				logger.Int64("uid", user.Id),
+				logger.Error(err))
+		}
+	}(u)
 }
 
 func NewUserService(repo repository.UserRepository, l logger.LoggerV1) UserService {
@@ -67,7 +122,11 @@ func (svc *UserServiceStruct) SignUp(ctx context.Context,
 	// 存入redis缓存，redis不知道怎么存u，所以先将u转换为json字符串
 	// redis 不能传自定义的结构体，普通的数据类型可以
 
-	return svc.repo.Create(ctx, u)
+	if err = svc.repo.Create(ctx, u); err != nil {
+		return err
+	}
+	svc.emitUserSyncAsync(ctx, u, false)
+	return nil
 
 }
 
@@ -94,7 +153,11 @@ func (svc *UserServiceStruct) FindByEmail(ctx context.Context, email string) (do
 }
 
 func (svc *UserServiceStruct) Edit(ctx context.Context, u domain.User) error {
-	return svc.repo.UpdateById(ctx, u)
+	if err := svc.repo.UpdateById(ctx, u); err != nil {
+		return err
+	}
+	svc.emitUserSyncAsync(ctx, u, true)
+	return nil
 }
 
 func (svc *UserServiceStruct) FindOrCreate(ctx context.Context,
@@ -131,7 +194,12 @@ func (svc *UserServiceStruct) FindOrCreate(ctx context.Context,
 	// 这里需要从数据库中查询用户，才能获取到Id
 
 	// TODO 这里会遇到主从延迟的问题
-	return svc.repo.FindByPhone(ctx, phone)
+	created, err := svc.repo.FindByPhone(ctx, phone)
+	if err != nil {
+		return created, err
+	}
+	svc.emitUserSyncAsync(ctx, created, false)
+	return created, nil
 
 }
 
@@ -164,7 +232,12 @@ func (svc *UserServiceStruct) CompleteRegistration(ctx context.Context, account 
 		if err := svc.repo.Create(ctx, u); err != nil {
 			return domain.User{}, err
 		}
-		return svc.repo.FindByEmail(ctx, account)
+		created, err := svc.repo.FindByEmail(ctx, account)
+		if err != nil {
+			return created, err
+		}
+		svc.emitUserSyncAsync(ctx, created, false)
+		return created, nil
 	}
 
 	u, err := svc.repo.FindByPhone(ctx, account)
@@ -173,7 +246,12 @@ func (svc *UserServiceStruct) CompleteRegistration(ctx context.Context, account 
 		if err := svc.repo.Create(ctx, nu); err != nil {
 			return domain.User{}, err
 		}
-		return svc.repo.FindByPhone(ctx, account)
+		created, err := svc.repo.FindByPhone(ctx, account)
+		if err != nil {
+			return created, err
+		}
+		svc.emitUserSyncAsync(ctx, created, false)
+		return created, nil
 	}
 	if err != nil {
 		return domain.User{}, err
@@ -182,6 +260,7 @@ func (svc *UserServiceStruct) CompleteRegistration(ctx context.Context, account 
 		return domain.User{}, err
 	}
 	u.Password = hashStr
+	svc.emitUserSyncAsync(ctx, u, false)
 	return u, nil
 }
 
@@ -207,6 +286,11 @@ func (svc *UserServiceStruct) FindOrCreateByWechat(ctx context.Context,
 	// 这里需要从数据库中查询用户，才能获取到Id
 
 	// TODO 这里会遇到主从延迟的问题
-	return svc.repo.FindByWechat(ctx, info.OpenID)
+	created, err := svc.repo.FindByWechat(ctx, info.OpenID)
+	if err != nil {
+		return created, err
+	}
+	svc.emitUserSyncAsync(ctx, created, false)
+	return created, nil
 
 }

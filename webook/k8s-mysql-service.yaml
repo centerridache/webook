@@ -8,4 +8,4 @@ spec:
   ports:
     - port: 13316
       targetPort: 3306
-  type: LoadBalancer
+  type: ClusterIP

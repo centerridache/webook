@@ -53,7 +53,7 @@ func (d *DoubleWritePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gor
 	case PatternDstOnly:
 		tx, err := d.dst.(gorm.TxBeginner).BeginTx(ctx, opts)
 		return &DoubleWritePoolTx{
-			src:     tx,
+			dst:     tx,
 			pattern: pattern,
 		}, err
 	case PatternDstFirst:
@@ -110,12 +110,12 @@ func (d *DoubleWritePool) ExecContext(ctx context.Context, query string, args ..
 		if err != nil {
 			return res, err
 		}
-		_, err = d.dst.ExecContext(ctx, query, args...)
-		if err != nil {
+		_, err2 := d.dst.ExecContext(ctx, query, args...)
+		if err2 != nil {
 			// 记日志
 			// dst 写失败，不被认为是失败
 		}
-		return res, err
+		return res, nil
 	case PatternDstOnly:
 		return d.dst.ExecContext(ctx, query, args...)
 	case PatternDstFirst:
@@ -123,12 +123,12 @@ func (d *DoubleWritePool) ExecContext(ctx context.Context, query string, args ..
 		if err != nil {
 			return res, err
 		}
-		_, err = d.src.ExecContext(ctx, query, args...)
-		if err != nil {
+		_, err2 := d.src.ExecContext(ctx, query, args...)
+		if err2 != nil {
 			// 记日志
-			// dst 写失败，不被认为是失败
+			// src 写失败，不被认为是失败
 		}
-		return res, err
+		return res, nil
 	default:
 		panic("未知的双写模式")
 		//return nil, errors.New("未知的双写模式")
@@ -178,16 +178,17 @@ func (d *DoubleWritePoolTx) Commit() error {
 	case PatternSrcOnly:
 		return d.src.Commit()
 	case PatternSrcFirst:
-		// 源库上的事务失败了，我目标库要不要提交
-		// commit 失败了怎么办？
+		// 源库上的事务失败了，尝试回滚目标库避免泄漏连接和锁
 		err := d.src.Commit()
 		if err != nil {
-			// 要不要提交？
+			if d.dst != nil {
+				_ = d.dst.Rollback()
+			}
 			return err
 		}
 		if d.dst != nil {
-			err = d.dst.Commit()
-			if err != nil {
+			err2 := d.dst.Commit()
+			if err2 != nil {
 				// 记录日志
 			}
 		}
@@ -197,12 +198,14 @@ func (d *DoubleWritePoolTx) Commit() error {
 	case PatternDstFirst:
 		err := d.dst.Commit()
 		if err != nil {
-			// 要不要提交？
+			if d.src != nil {
+				_ = d.src.Rollback()
+			}
 			return err
 		}
 		if d.src != nil {
-			err = d.src.Commit()
-			if err != nil {
+			err2 := d.src.Commit()
+			if err2 != nil {
 				// 记录日志
 			}
 		}
@@ -217,36 +220,25 @@ func (d *DoubleWritePoolTx) Rollback() error {
 	case PatternSrcOnly:
 		return d.src.Rollback()
 	case PatternSrcFirst:
-		// 源库上的事务失败了，我目标库要不要提交
-		// commit 失败嘞怎么办？
 		err := d.src.Rollback()
-		if err != nil {
-			// 要不要提交？
-			// 我个人觉得 可以尝试 rollback
-			return err
-		}
 		if d.dst != nil {
-			err = d.dst.Rollback()
-			if err != nil {
+			err2 := d.dst.Rollback()
+			if err2 != nil {
 				// 记录日志
 			}
 		}
-		return nil
+		return err
 	case PatternDstOnly:
 		return d.dst.Rollback()
 	case PatternDstFirst:
 		err := d.dst.Rollback()
-		if err != nil {
-			// 要不要提交？
-			return err
-		}
 		if d.src != nil {
-			err = d.src.Rollback()
-			if err != nil {
+			err2 := d.src.Rollback()
+			if err2 != nil {
 				// 记录日志
 			}
 		}
-		return nil
+		return err
 	default:
 		return errUnknownPattern
 	}
@@ -266,14 +258,14 @@ func (d *DoubleWritePoolTx) ExecContext(ctx context.Context, query string, args 
 			return res, err
 		}
 		if d.dst == nil {
-			return res, err
+			return res, nil
 		}
-		_, err = d.dst.ExecContext(ctx, query, args...)
-		if err != nil {
+		_, err2 := d.dst.ExecContext(ctx, query, args...)
+		if err2 != nil {
 			// 记日志
 			// dst 写失败，不被认为是失败
 		}
-		return res, err
+		return res, nil
 	case PatternDstOnly:
 		return d.dst.ExecContext(ctx, query, args...)
 	case PatternDstFirst:
@@ -282,14 +274,14 @@ func (d *DoubleWritePoolTx) ExecContext(ctx context.Context, query string, args 
 			return res, err
 		}
 		if d.src == nil {
-			return res, err
+			return res, nil
 		}
-		_, err = d.src.ExecContext(ctx, query, args...)
-		if err != nil {
+		_, err2 := d.src.ExecContext(ctx, query, args...)
+		if err2 != nil {
 			// 记日志
-			// dst 写失败，不被认为是失败
+			// src 写失败，不被认为是失败
 		}
-		return res, err
+		return res, nil
 	default:
 		panic("未知的双写模式")
 		//return nil, errors.New("未知的双写模式")

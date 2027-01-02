@@ -1,6 +1,7 @@
 package connpool
 
 import (
+	"os"
 	"testing"
 
 	"github.com/ecodeclub/ekit/syncx/atomicx"
@@ -10,6 +11,9 @@ import (
 )
 
 func TestConnPool(t *testing.T) {
+	if os.Getenv("RUN_LIVE_DB_TESTS") == "" {
+		t.Skip("live MySQL test skipped; set RUN_LIVE_DB_TESTS=1 to run")
+	}
 	webook, err := gorm.Open(mysql.Open("root:root@tcp(localhost:13316)/webook"))
 	require.NoError(t, err)
 	err = webook.AutoMigrate(&Interactive{})

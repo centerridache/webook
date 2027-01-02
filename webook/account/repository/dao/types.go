@@ -25,7 +25,7 @@ type Account struct {
 	// 有些一个账号，但是支持多种货币，那么就需要关联另外一张表。
 	// 记录每一个币种的余额
 	Balance  int64
-	Currency string
+	Currency string `gorm:"type:varchar(16);uniqueIndex:account_uid"`
 
 	Ctime int64
 	Utime int64
@@ -33,14 +33,14 @@ type Account struct {
 
 type AccountActivity struct {
 	Id  int64 `gorm:"primaryKey,autoIncrement" bson:"id,omitempty"`
-	Uid int64 `gorm:"index:account_uid"`
+	Uid int64 `gorm:"index:account_uid;uniqueIndex:idx_biz_acct"`
 	// 这边有些设计会只用一个单独的 txn_id 来标记
 	// 加上这些 业务 ID，DEBUG 的时候贼好用
-	Biz   string
-	BizId int64
+	Biz   string `gorm:"type:varchar(64);uniqueIndex:idx_biz_acct"`
+	BizId int64  `gorm:"uniqueIndex:idx_biz_acct"`
 	// account 账号
-	Account     int64 `gorm:"index:account_uid"`
-	AccountType uint8 `gorm:"index:account_uid"`
+	Account     int64 `gorm:"index:account_uid;uniqueIndex:idx_biz_acct"`
+	AccountType uint8 `gorm:"index:account_uid;uniqueIndex:idx_biz_acct"`
 	// 调整的金额，有些设计不想引入负数，就会增加一个类型
 	// 标记是增加还是减少，暂时我们还不需要
 	Amount   int64

@@ -2,8 +2,10 @@ package dao
 
 import (
 	"context"
-	"gorm.io/gorm"
 	"time"
+
+	"github.com/webook-project/webook/webook/reward/domain"
+	"gorm.io/gorm"
 )
 
 type RewardGORMDAO struct {
@@ -12,7 +14,8 @@ type RewardGORMDAO struct {
 
 func (dao *RewardGORMDAO) UpdateStatus(ctx context.Context, rid int64, status uint8) error {
 	return dao.db.WithContext(ctx).
-		Where("id = ?", rid).
+		Model(&Reward{}).
+		Where("id = ? AND status = ?", rid, uint8(domain.RewardStatusInit)).
 		Updates(map[string]any{
 			"status": status,
 			"utime":  time.Now().UnixMilli(),

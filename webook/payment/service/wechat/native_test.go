@@ -18,6 +18,9 @@ import (
 // 下单
 func TestNativeService_Prepay(t *testing.T) {
 	appid := os.Getenv("WEPAY_APP_ID")
+	if appid == "" {
+		t.Skip("WEPAY_APP_ID not set; skipping live WeChat Pay integration test")
+	}
 	mchID := os.Getenv("WEPAY_MCH_ID")
 	mchKey := os.Getenv("WEPAY_MCH_KEY")
 	mchSerialNumber := os.Getenv("WEPAY_MCH_SERIAL_NUM")

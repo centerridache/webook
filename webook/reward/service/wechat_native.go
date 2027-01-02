@@ -23,51 +23,53 @@ type WechatNativeRewardService struct {
 
 func (s *WechatNativeRewardService) UpdateReward(ctx context.Context,
 	bizTradeNO string, status domain.RewardStatus) error {
-	rid := s.toRid(bizTradeNO)
-	err := s.repo.UpdateStatus(ctx, rid, status)
+	rid, err := s.toRid(bizTradeNO)
 	if err != nil {
 		return err
 	}
-	// 完成了支付，准备入账
-	// 你已经支付成功了
-	if status == domain.RewardStatusPayed {
+	err = s.repo.UpdateStatus(ctx, rid, status)
+	if err != nil {
+		return err
+	}
+	if status == domain.RewardStatusPayed || status == domain.RewardStatusFailed {
 		r, err := s.repo.GetReward(ctx, rid)
 		if err != nil {
 			return err
 		}
-		// webook 抽成
-		// 0.1 可以写到数据库里面
-		// 订单计算总价 + 分账
-		// 分账要小心精度问题
-		weAmt := int64(float64(r.Amt) * 0.1)
-		_, err = s.acli.Credit(ctx, &accountv1.CreditRequest{
-			Biz:   "reward",
-			BizId: rid,
-			Items: []*accountv1.CreditItem{
-				{
-					AccountType: accountv1.AccountType_AccountTypeReward,
-					// 虽然可能为 0，但是也要记录出来
-					Amt:      weAmt,
-					Currency: "CNY",
+		if delErr := s.repo.DeleteCachedCodeURL(ctx, r); delErr != nil {
+			s.l.Error("删除打赏二维码缓存失败",
+				logger.Int64("rid", rid),
+				logger.Error(delErr))
+		}
+		// 完成了支付，准备入账
+		if status == domain.RewardStatusPayed {
+			// webook 抽成 10%，使用整数运算避免浮点精度问题
+			weAmt := r.Amt / 10
+			_, err = s.acli.Credit(ctx, &accountv1.CreditRequest{
+				Biz:   "reward",
+				BizId: rid,
+				Items: []*accountv1.CreditItem{
+					{
+						AccountType: accountv1.AccountType_AccountTypeSystem,
+						// 虽然可能为 0，但是也要记录出来
+						Amt:      weAmt,
+						Currency: "CNY",
+					},
+					{
+						Account:     r.Target.Uid,
+						Uid:         r.Target.Uid,
+						AccountType: accountv1.AccountType_AccountTypeReward,
+						Amt:         r.Amt - weAmt,
+						Currency:    "CNY",
+					},
 				},
-				{
-					Account:     r.Uid,
-					Uid:         r.Uid,
-					AccountType: accountv1.AccountType_AccountTypeReward,
-					Amt:         r.Amt - weAmt,
-					Currency:    "CNY",
-				},
-			},
-		})
-		if err != nil {
-			s.l.Error("入账失败了，快来修数据啊！！！",
-				logger.String("biz_trade_no", bizTradeNO),
-				logger.Error(err))
-			// 做好监控和告警，这里
-			// 引入自动修复功能
-			// 如果没有 24小时值班 + 自动修复 + 异地容灾备份（随机演练）
-			// 然后面试官又吹牛逼说自己的可用性有 9999，你就可以认为，他在扯淡。
-			return err
+			})
+			if err != nil {
+				s.l.Error("入账失败了，快来修数据啊！！！",
+					logger.String("biz_trade_no", bizTradeNO),
+					logger.Error(err))
+				return err
+			}
 		}
 	}
 	return nil
@@ -117,11 +119,13 @@ func (s *WechatNativeRewardService) GetReward(ctx context.Context, rid, uid int6
 		// 理论上来说不可能出现这个，直接设置为失败
 		r.Status = domain.RewardStatusFailed
 	}
-	err = s.repo.UpdateStatus(ctx, rid, r.Status)
-	if err != nil {
-		s.l.Error("更新本地打赏状态失败",
-			logger.Int64("rid", r.Id), logger.Error(err))
-		return r, nil
+	if r.Completed() {
+		err = s.UpdateReward(ctx, s.bizTradeNO(r.Id), r.Status)
+		if err != nil {
+			s.l.Error("更新本地打赏状态失败",
+				logger.Int64("rid", r.Id), logger.Error(err))
+			return r, nil
+		}
 	}
 	return r, nil
 }
@@ -169,10 +173,16 @@ func (s *WechatNativeRewardService) bizTradeNO(rid int64) string {
 	return fmt.Sprintf("reward-%d", rid)
 }
 
-func (s *WechatNativeRewardService) toRid(tradeNO string) int64 {
-	ridStr := strings.Split(tradeNO, "-")
-	val, _ := strconv.ParseInt(ridStr[1], 10, 64)
-	return val
+func (s *WechatNativeRewardService) toRid(tradeNO string) (int64, error) {
+	ridStr, ok := strings.CutPrefix(tradeNO, "reward-")
+	if !ok {
+		return 0, fmt.Errorf("非法的打赏交易号: %s", tradeNO)
+	}
+	val, err := strconv.ParseInt(ridStr, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("非法的打赏交易号: %s: %w", tradeNO, err)
+	}
+	return val, nil
 }
 
 func NewWechatNativeRewardService(

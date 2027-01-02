@@ -12,6 +12,7 @@ type Amount struct {
 }
 
 type Payment struct {
+	Id  int64
 	Amt Amount
 	// 代表业务，业务方决定怎么生成，
 	// 我们这边不管。

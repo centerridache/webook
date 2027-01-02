@@ -49,7 +49,7 @@ func (v *CanalIncrValidator[T]) Validate(ctx context.Context, id int64) error {
 		case gorm.ErrRecordNotFound:
 			v.notify(id, events2.InconsistentEventTypeTargetMissing)
 		default:
-			return err
+			return err1
 		}
 	case gorm.ErrRecordNotFound:
 		// 找到了
@@ -62,7 +62,7 @@ func (v *CanalIncrValidator[T]) Validate(ctx context.Context, id int64) error {
 		case gorm.ErrRecordNotFound:
 			// 两边都没了，啥也不需要干
 		default:
-			return err
+			return err1
 		}
 	// 收到消息的时候，或者说收到 binlog 的时候，这条数据已经没了
 	default:

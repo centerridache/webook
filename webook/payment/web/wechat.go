@@ -1,60 +1,79 @@
 ﻿package web
 
 import (
-	"github.com/webook-project/webook/webook/payment/service/wechat"
-	"github.com/webook-project/webook/webook/pkg/ginx"
-	"github.com/webook-project/webook/webook/pkg/logger"
+	"context"
+	"net/http"
+
 	"github.com/gin-gonic/gin"
+	"github.com/webook-project/webook/webook/payment/service/wechat"
+	"github.com/webook-project/webook/webook/pkg/logger"
 	"github.com/wechatpay-apiv3/wechatpay-go/core/notify"
 	"github.com/wechatpay-apiv3/wechatpay-go/services/payments"
-	"net/http"
 )
 
+type notifyParser interface {
+	ParseNotifyRequest(ctx context.Context, request *http.Request, content interface{}) (*notify.Request, error)
+}
+
+type callbackHandler interface {
+	HandleCallback(ctx context.Context, txn *payments.Transaction) error
+}
+
 type WechatHandler struct {
-	handler   *notify.Handler
+	handler   notifyParser
 	l         logger.LoggerV1
-	nativeSvc *wechat.NativePaymentService
+	nativeSvc callbackHandler
 }
 
 func NewWechatHandler(handler *notify.Handler,
 	nativeSvc *wechat.NativePaymentService,
 	l logger.LoggerV1) *WechatHandler {
-	return &WechatHandler{
-		handler:   handler,
-		nativeSvc: nativeSvc,
-		l:         l}
+	h := &WechatHandler{
+		l: l,
+	}
+	if handler != nil {
+		h.handler = handler
+	}
+	if nativeSvc != nil {
+		h.nativeSvc = nativeSvc
+	}
+	return h
 }
 
 func (h *WechatHandler) RegisterRoutes(server *gin.Engine) {
 	server.GET("/hello", func(context *gin.Context) {
 		context.String(http.StatusOK, "我进来了")
 	})
-	// 这地方不能 wrap
-	server.Any("/pay/callback", ginx.Wrap(h.HandleNative))
+	// 微信支付回调不能用 ginx.Wrap，必须按微信支付 v3 规范返回精确的 HTTP 状态码
+	server.POST("/pay/callback", h.HandleNative)
 }
 
-func (h *WechatHandler) HandleNative(ctx *gin.Context) (ginx.Result, error) {
+func (h *WechatHandler) HandleNative(ctx *gin.Context) {
 	txn := new(payments.Transaction)
 	_, err := h.handler.ParseNotifyRequest(ctx.Request.Context(), ctx.Request, txn)
 	if err != nil {
-
-		// 这里不可能触发对账，你解密都出错了，你拿不到 BizTradeNO
-
-		// 返回非 2xx 的响应
-		// 就一个原因：有人伪造请求，有人在伪造微信支付的回调
-		// 做好监控和告警
-		// 大量进来这个分支，就说明有人搞你
-		return ginx.Result{}, err
+		if h.l != nil {
+			h.l.Error("解析微信支付回调失败", logger.Error(err))
+		}
+		ctx.JSON(http.StatusBadRequest, gin.H{
+			"code":    "FAIL",
+			"message": "解析回调请求失败",
+		})
+		return
 	}
-	// 当你下来这里的时候，交易信息已经被解密好了，放到了 txn 里面
-	// 也就是说，我们现在就是要处理一下 txn 就可以
-	err = h.nativeSvc.HandleCallback(ctx, txn)
+	err = h.nativeSvc.HandleCallback(ctx.Request.Context(), txn)
 	if err != nil {
-		// 这里处理失败了，你可以再次触发对账
-		// 返回非 2xx 的响应
-		return ginx.Result{}, err
+		if h.l != nil {
+			h.l.Error("处理微信支付回调失败", logger.Error(err))
+		}
+		ctx.JSON(http.StatusInternalServerError, gin.H{
+			"code":    "FAIL",
+			"message": err.Error(),
+		})
+		return
 	}
-	return ginx.Result{
-		Msg: "OK",
-	}, nil
+	ctx.JSON(http.StatusOK, gin.H{
+		"code":    "SUCCESS",
+		"message": "OK",
+	})
 }

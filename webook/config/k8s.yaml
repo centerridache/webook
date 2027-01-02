@@ -1,0 +1,98 @@
+# Kubernetes 生产配置（由 k8s-webook-service.yaml 通过 --config=/app/config/k8s.yaml 挂载/加载）
+# 敏感密钥（JWT 密钥、MySQL 密码、DeepSeek / COS 凭据等）请通过 K8s Secret 环境变量注入，切勿明文提交。
+
+aliyun:
+  dm:
+    account_name: "noreply@example.com"
+
+db:
+  dsn: "root:CHANGE_ME_MYSQL_PASSWORD@tcp(webook-mysql:13316)/webook?charset=utf8mb4&parseTime=True&loc=Local"
+
+redis:
+  addr: "webook-redis:6379"
+
+app:
+  env: "prod"
+
+jwt:
+  # 必须通过环境变量 WEBOOK_JWT_AT_KEY 与 WEBOOK_JWT_RT_KEY 从 webook-secrets 注入
+  access_secret: ""
+  refresh_secret: ""
+  access_ttl_minutes: 30
+  refresh_ttl_hours: 168
+
+web:
+  enable_debug_routes: false
+  upload_dir: "/app/uploads"
+  ratelimit:
+    enable: true
+    global_rps: 300
+    code_per_minute: 5
+    publish_per_minute: 15
+  cors_allow_origins:
+    - "https://webook.example.com"
+
+kafka:
+  addrs:
+    - "webook-kafka:9094"
+
+etcd:
+  endpoints:
+    - "webook-etcd:2379"
+
+grpc:
+  client:
+    intr:
+      name: "interactive"
+      secure: false
+    follow:
+      name: "follow"
+      secure: false
+    comment:
+      name: "comment"
+      secure: false
+    search:
+      name: "search"
+      secure: false
+    reward:
+      name: "reward"
+      secure: false
+    feed:
+      name: "feed"
+      secure: false
+    tag:
+      name: "tag"
+      secure: false
+
+content_review:
+  provider: "local"
+  base_url: "https://api.deepseek.com/v1"
+  api_key: ""
+  api_key_env: "DEEPSEEK_API_KEY"
+  model: "deepseek-reasoner"
+  timeout_ms: 15000
+  strict_mode: true
+  block_words:
+    - "赌博"
+    - "毒品"
+    - "黄赌毒"
+    - "仇恨"
+    - "恐怖袭击"
+    - "诈骗教程"
+    - "洗钱"
+    - "钓鱼页面"
+    - "银行卡验证码"
+    - "骗取"
+    - "诈骗话术"
+
+jobs:
+  article_withdraw_cleanup:
+    retention_days: 7
+    batch_size: 200
+  ai_news_digest:
+    enable: true
+    zeli_url: "https://zeli.app/zh"
+    cron: "0 0 8 * * ?"
+    max_items: 15
+    hn_scan_limit: 80
+    summary_max_runes: 2000

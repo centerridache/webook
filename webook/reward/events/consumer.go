@@ -49,14 +49,33 @@ func (r *PaymentEventConsumer) Start() error {
 		return err
 	}
 	go func() {
-		err := cg.Consume(context.Background(),
+		r.consumeLoop(context.Background(), cg, time.Second)
+	}()
+	return nil
+}
+
+func (r *PaymentEventConsumer) consumeLoop(ctx context.Context, cg sarama.ConsumerGroup, backoff time.Duration) {
+	if backoff <= 0 {
+		backoff = time.Second
+	}
+	for {
+		err := cg.Consume(ctx,
 			[]string{"payment_events"},
 			saramax.NewHandler[PaymentEvent](r.l, r.Consume))
 		if err != nil {
 			r.l.Error("退出了消费循环异常", logger.Error(err))
 		}
-	}()
-	return err
+		if ctx.Err() != nil {
+			return
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 func (r *PaymentEventConsumer) Consume(

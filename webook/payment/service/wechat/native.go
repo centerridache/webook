@@ -3,8 +3,11 @@
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"time"
 
+	"github.com/spf13/viper"
 	"github.com/webook-project/webook/webook/payment/domain"
 	"github.com/webook-project/webook/webook/payment/events"
 	"github.com/webook-project/webook/webook/payment/repository"
@@ -16,6 +19,8 @@ import (
 )
 
 var errUnknownTransactionState = errors.New("未知的微信事务状态")
+
+const defaultDevNotifyURL = "http://localhost:8070/pay/callback"
 
 type NativePaymentService struct {
 	svc       *native.NativeApiService
@@ -37,27 +42,29 @@ type NativePaymentService struct {
 	producer             events.Producer
 }
 
+func resolveNotifyURL() string {
+	if u := os.Getenv("WECHAT_PAY_NOTIFY_URL"); u != "" {
+		return u
+	}
+	if u := viper.GetString("wechat.notify_url"); u != "" {
+		return u
+	}
+	return defaultDevNotifyURL
+}
+
 func NewNativePaymentService(svc *native.NativeApiService,
 	repo repository.PaymentRepository,
 	producer events.Producer,
 	l logger.LoggerV1,
 	appid, mchid string) *NativePaymentService {
 	return &NativePaymentService{
-		l:     l,
-		repo:  repo,
-		svc:   svc,
-		appID: appid,
-		mchID: mchid,
-		// 一般来说，这个都是固定的，基本不会变的
-		// 这个从配置文件里面读取
-		// 1. 测试环境 test.wechat.meoying.com
-		// 2. 开发环境 dev.wecaht.meoying.com
-		// 3. 线上环境 wechat.meoying.com
-		// DNS 解析到腾讯云
-		// wechat.tencent_cloud.meoying.com
-		// DNS 解析到阿里云
-		// wechat.ali_cloud.meoying.com
-		notifyURL: "http://wechat.meoying.com/pay/callback",
+		l:         l,
+		repo:      repo,
+		svc:       svc,
+		producer:  producer,
+		appID:     appid,
+		mchID:     mchid,
+		notifyURL: resolveNotifyURL(),
 		nativeCBTypeToStatus: map[string]domain.PaymentStatus{
 			"SUCCESS":  domain.PaymentStatusSuccess,
 			"PAYERROR": domain.PaymentStatusFailed,
@@ -125,6 +132,10 @@ func (n *NativePaymentService) FindExpiredPayment(ctx context.Context, offset, l
 	return n.repo.FindExpiredPayment(ctx, offset, limit, t)
 }
 
+func (n *NativePaymentService) FindExpiredPaymentByID(ctx context.Context, lastID int64, limit int, t time.Time) ([]domain.Payment, error) {
+	return n.repo.FindExpiredPaymentByID(ctx, lastID, limit, t)
+}
+
 func (n *NativePaymentService) GetPayment(ctx context.Context, bizTradeId string) (domain.Payment, error) {
 	// 在这里，我能不能设计一个慢路径？如果要是不知道支付结果，我就去微信里面查一下？
 	// 或者异步查一下？
@@ -136,30 +147,75 @@ func (n *NativePaymentService) HandleCallback(ctx context.Context, txn *payments
 }
 
 func (n *NativePaymentService) updateByTxn(ctx context.Context, txn *payments.Transaction) error {
+	if txn == nil || txn.TradeState == nil || txn.OutTradeNo == nil || *txn.OutTradeNo == "" {
+		return errors.New("微信回调交易信息不完整")
+	}
 	// 搞一个 status 映射的 map
 	status, ok := n.nativeCBTypeToStatus[*txn.TradeState]
 	if !ok {
 		// 这个地方，要告警
-		return errors.New("状态映射失败，未知状态的回调")
+		return fmt.Errorf("%w: %s", errUnknownTransactionState, *txn.TradeState)
 	}
+	if txn.Mchid != nil && n.mchID != "" && *txn.Mchid != n.mchID {
+		return errors.New("微信回调商户号不匹配")
+	}
+	if txn.Appid != nil && n.appID != "" && *txn.Appid != n.appID {
+		return errors.New("微信回调应用 ID 不匹配")
+	}
+
+	var txnID string
+	if txn.TransactionId != nil {
+		txnID = *txn.TransactionId
+	}
+
+	if status == domain.PaymentStatusSuccess {
+		if n.mchID != "" && (txn.Mchid == nil || *txn.Mchid != n.mchID) {
+			return errors.New("微信回调缺少或错误的商户号")
+		}
+		if n.appID != "" && (txn.Appid == nil || *txn.Appid != n.appID) {
+			return errors.New("微信回调缺少或错误的应用 ID")
+		}
+		if txnID == "" {
+			return errors.New("微信支付成功回调缺少交易单号")
+		}
+		if txn.Amount == nil || txn.Amount.Total == nil {
+			return errors.New("微信支付成功回调缺少金额信息")
+		}
+		localPmt, err := n.repo.GetPayment(ctx, *txn.OutTradeNo)
+		if err != nil {
+			return err
+		}
+		if *txn.Amount.Total != localPmt.Amt.Total {
+			return fmt.Errorf("微信支付金额不匹配: callback=%d local=%d", *txn.Amount.Total, localPmt.Amt.Total)
+		}
+		if localPmt.Amt.Currency != "" && (txn.Amount.Currency == nil || *txn.Amount.Currency != localPmt.Amt.Currency) {
+			return errors.New("微信支付币种不匹配")
+		}
+	}
+
 	// 核心就是更新数据库状态
 	err := n.repo.UpdatePayment(ctx, domain.Payment{
 		BizTradeNO: *txn.OutTradeNo,
 		Status:     status,
-		TxnID:      *txn.TransactionId,
+		TxnID:      txnID,
 	})
 	if err != nil {
 		return err
 	}
 
 	// 发送消息，有结果了总要通知业务方
-	// 这里有很多问题，核心就是部分失败问题，其次还有重复发送问题
+	if n.producer == nil {
+		return errors.New("payment event producer is nil")
+	}
 	err1 := n.producer.ProducePaymentEvent(ctx, events.PaymentEvent{
 		BizTradeNO: *txn.OutTradeNo,
 		Status:     status.AsUint8(),
 	})
 	if err1 != nil {
-		// 加监控加告警，立刻手动修复，或者自动补发
+		n.l.Error("发送支付结果事件失败",
+			logger.String("biz_trade_no", *txn.OutTradeNo),
+			logger.Error(err1))
+		return err1
 	}
 	return nil
 }

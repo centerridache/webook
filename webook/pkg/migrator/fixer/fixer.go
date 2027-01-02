@@ -57,22 +57,22 @@ func (f *Fixer[T]) FixV2(ctx context.Context, evt events.InconsistentEvent) erro
 			// base 也删除了这条数据，或者说也没有这条数据
 			return nil
 		case nil:
-			return f.target.Create(&t).Error
+			return f.target.WithContext(ctx).Create(&t).Error
 		default:
 			return err
 		}
 	case events.InconsistentEventTypeUnequal:
 		var t T
-		err := f.target.WithContext(ctx).
+		err := f.base.WithContext(ctx).
 			Where("id = ?", evt.ID).
 			First(&t).Error
 		switch err {
 		case gorm.ErrRecordNotFound:
-			// target 需要删除这个数据
+			// base 已删除，target 需要删除这个数据
 			return f.target.WithContext(ctx).
 				Where("id = ?", evt.ID).Delete(&t).Error
 		case nil:
-			return f.target.Updates(&t).Error
+			return f.target.WithContext(ctx).Updates(&t).Error
 		default:
 			return err
 		}

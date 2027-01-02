@@ -39,7 +39,11 @@ func (c *RewardRedisCache) CachedCodeURL(ctx context.Context, cu domain.CodeURL,
 	return c.client.Set(ctx, key, data, time.Minute*29).Err()
 }
 
+func (c *RewardRedisCache) DeleteCachedCodeURL(ctx context.Context, r domain.Reward) error {
+	return c.client.Del(ctx, c.codeURLKey(r)).Err()
+}
+
 func (c *RewardRedisCache) codeURLKey(r domain.Reward) string {
-	return fmt.Sprintf("reward:code_url:%s:%d:%d",
-		r.Target.Biz, r.Target.BizId, r.Uid)
+	return fmt.Sprintf("reward:code_url:%s:%d:%d:%d",
+		r.Target.Biz, r.Target.BizId, r.Uid, r.Amt)
 }

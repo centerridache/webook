@@ -2,20 +2,47 @@
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
-
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/webook-project/webook/webook/pkg/ginx"
 	"github.com/webook-project/webook/webook/pkg/gormx/connpool"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	"github.com/webook-project/webook/webook/pkg/migrator"
 	"github.com/webook-project/webook/webook/pkg/migrator/events"
 	"github.com/webook-project/webook/webook/pkg/migrator/validator"
-	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+// BearerAuthMiddleware enforces Bearer token auth on migrator admin endpoints.
+// Fails closed if expectedToken is empty.
+func BearerAuthMiddleware(expectedToken string) gin.HandlerFunc {
+	expectedToken = strings.TrimSpace(expectedToken)
+	return func(c *gin.Context) {
+		if expectedToken == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, ginx.Result{
+				Code: http.StatusUnauthorized,
+				Msg:  "migrator admin token not configured",
+			})
+			return
+		}
+		authHeader := c.GetHeader("Authorization")
+		token, ok := strings.CutPrefix(authHeader, "Bearer ")
+		if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(expectedToken)) != 1 {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, ginx.Result{
+				Code: http.StatusUnauthorized,
+				Msg:  "unauthorized",
+			})
+			return
+		}
+		c.Next()
+	}
+}
 
 // Scheduler 用来统一管理整个迁移过程
 // 它不是必须的，你可以理解为这是为了方便用户操作（和你理解）而引入的。
@@ -141,9 +168,10 @@ func (s *Scheduler[T]) StartIncrementValidation(c *gin.Context,
 	v.Incr().Utime(req.Utime).
 		SleepInterval(time.Duration(req.Interval) * time.Millisecond)
 
+	var ctx context.Context
+	ctx, s.cancelIncr = context.WithCancel(context.Background())
+
 	go func() {
-		var ctx context.Context
-		ctx, s.cancelIncr = context.WithCancel(context.Background())
 		cancel()
 		err := v.Validate(ctx)
 		s.l.Warn("退出增量校验", logger.Error(err))

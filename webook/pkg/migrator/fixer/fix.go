@@ -24,6 +24,7 @@ func NewOverrideFixer[T migrator.Entity](base *gorm.DB,
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	columns, err := rows.Columns()
 	if err != nil {
 		return nil, err
@@ -43,12 +44,12 @@ func (o *OverrideFixer[T]) Fix(ctx context.Context, id int64) error {
 	switch err {
 	// 找到了数据
 	case nil:
-		return o.target.Clauses(&clause.OnConflict{
+		return o.target.WithContext(ctx).Clauses(clause.OnConflict{
 			// 我们需要 Entity 告诉我们，修复哪些数据
 			DoUpdates: clause.AssignmentColumns(o.columns),
 		}).Create(&src).Error
 	case gorm.ErrRecordNotFound:
-		return o.target.Delete("id = ?", id).Error
+		return o.target.WithContext(ctx).Where("id = ?", id).Delete(new(T)).Error
 	default:
 		return err
 	}

@@ -2,11 +2,15 @@
 
 import (
 	"context"
+	"errors"
+
+	"github.com/ecodeclub/ekit/slice"
 	"github.com/webook-project/webook/webook/account/domain"
 	"github.com/webook-project/webook/webook/account/service"
 	accountv1 "github.com/webook-project/webook/webook/api/proto/gen/account/v1"
-	"github.com/ecodeclub/ekit/slice"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type AccountServiceServer struct {
@@ -20,8 +24,22 @@ func NewAccountServiceServer(svc service.AccountService) *AccountServiceServer {
 
 func (a *AccountServiceServer) Credit(ctx context.Context,
 	req *accountv1.CreditRequest) (*accountv1.CreditResponse, error) {
+	if req == nil || len(req.Items) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "credit items must not be empty")
+	}
+	for _, itm := range req.Items {
+		if itm == nil || itm.Amt < 0 {
+			return nil, status.Error(codes.InvalidArgument, "credit item amount must be non-negative")
+		}
+	}
 	err := a.svc.Credit(ctx, a.toDomain(req))
-	return &accountv1.CreditResponse{}, err
+	if err != nil {
+		if errors.Is(err, service.ErrInvalidCredit) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		return nil, err
+	}
+	return &accountv1.CreditResponse{}, nil
 }
 
 func (a *AccountServiceServer) toDomain(c *accountv1.CreditRequest) domain.Credit {

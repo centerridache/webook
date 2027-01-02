@@ -29,7 +29,7 @@ func (r *RewardServiceServer) PreReward(ctx context.Context, request *rewardv1.P
 			Biz:     request.Biz,
 			BizId:   request.BizId,
 			BizName: request.BizName,
-			Uid:     request.Uid,
+			Uid:     request.TargetUid,
 		},
 		Amt: request.Amt,
 	})

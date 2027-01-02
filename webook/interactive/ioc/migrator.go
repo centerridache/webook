@@ -1,7 +1,12 @@
 ﻿package ioc
 
 import (
+	"os"
+
 	"github.com/IBM/sarama"
+	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/spf13/viper"
 	"github.com/webook-project/webook/webook/interactive/repository/dao"
 	"github.com/webook-project/webook/webook/pkg/ginx"
 	"github.com/webook-project/webook/webook/pkg/gormx/connpool"
@@ -9,9 +14,6 @@ import (
 	"github.com/webook-project/webook/webook/pkg/migrator/events"
 	"github.com/webook-project/webook/webook/pkg/migrator/events/fixer"
 	"github.com/webook-project/webook/webook/pkg/migrator/scheduler"
-	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/spf13/viper"
 )
 
 const topic = "migrator_interactives"
@@ -48,9 +50,16 @@ func InitMigratorWeb(
 		Name:      "http_biz_code",
 		Help:      "HTTP 的业务错误码",
 	})
-	intrSch.RegisterRoutes(engine.Group("/migrator"))
-	//intrSch.RegisterRoutes(engine.Group("/migrator/interactive"))
+	token := os.Getenv("MIGRATOR_ADMIN_TOKEN")
+	if token == "" {
+		token = viper.GetString("migrator.http.token")
+	}
+	migratorGroup := engine.Group("/migrator", scheduler.BearerAuthMiddleware(token))
+	intrSch.RegisterRoutes(migratorGroup)
 	addr := viper.GetString("migrator.web.addr")
+	if addr == "" {
+		addr = "127.0.0.1:8082"
+	}
 	return &ginx.Server{
 		Addr:   addr,
 		Engine: engine,

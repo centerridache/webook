@@ -114,6 +114,7 @@ func (h *ArticleHandler) RegisterRoutes(server *gin.Engine) {
 	g.POST("/edit", h.Edit)
 	g.POST("/withdraw", h.Withdraw)
 	g.POST("/publish", h.Publish)
+	g.POST("/upload_image", h.UploadImage)
 	// 创作者的查询接口
 	// 这个是获取数据的接口，理论上来说（遵循 RESTful 规范），应该是用 GET 方法
 	// GET localhost/articles => List 接口

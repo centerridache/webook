@@ -39,6 +39,11 @@ RUN_CMD="${RUN_CMD:-go run .}"
 # stop 时按端口兜底杀进程，避免 go run 子进程与 pid 文件不一致导致「端口仍被占用」。
 WEBOOK_SERVICE_PORTS="8080 8081 8070 8076 8082 8090 8096 8097 8098 8099 8100 8101 50052"
 
+ss_listening_on_port() {
+    local port="$1"
+    ss -tlnp 2>/dev/null | awk -v pat=":${port}\$" 'NR > 1 && $4 ~ pat'
+}
+
 kill_listeners_on_webook_ports() {
     local sig="$1"
     local port pid
@@ -54,14 +59,14 @@ kill_listeners_on_webook_ports() {
                     kill "${pid}" 2>/dev/null || true
                 fi
             fi
-        done < <(ss -tlnp 2>/dev/null | grep ":${port}" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true)
+        done < <(ss_listening_on_port "${port}" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true)
     done
 }
 
 warn_if_ports_busy() {
     local port busy=()
     for port in ${WEBOOK_SERVICE_PORTS}; do
-        if ss -tlnp 2>/dev/null | grep -q ":${port}"; then
+        if [[ -n "$(ss_listening_on_port "${port}")" ]]; then
             busy+=("${port}")
         fi
     done
@@ -157,7 +162,13 @@ cmd_ports() {
     echo ""
     for port in ${WEBOOK_SERVICE_PORTS}; do
         echo "--- :${port} ---"
-        ss -tlnp 2>/dev/null | grep ":${port}" || echo "(no listener)"
+        local matched
+        matched="$(ss_listening_on_port "${port}")"
+        if [[ -n "${matched}" ]]; then
+            echo "${matched}"
+        else
+            echo "(no listener)"
+        fi
         echo ""
     done
 }

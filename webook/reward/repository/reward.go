@@ -32,6 +32,10 @@ func (repo *rewardRepository) CachedCodeURL(ctx context.Context, cu domain.CodeU
 	return repo.cache.CachedCodeURL(ctx, cu, r)
 }
 
+func (repo *rewardRepository) DeleteCachedCodeURL(ctx context.Context, r domain.Reward) error {
+	return repo.cache.DeleteCachedCodeURL(ctx, r)
+}
+
 func (repo *rewardRepository) CreateReward(
 	ctx context.Context,
 	reward domain.Reward) (int64, error) {
@@ -58,7 +62,7 @@ func (repo *rewardRepository) toDomain(r dao.Reward) domain.Reward {
 			Biz:     r.Biz,
 			BizId:   r.BizId,
 			BizName: r.BizName,
-			Uid:     r.Uid,
+			Uid:     r.TargetUid,
 		},
 		Amt:    r.Amount,
 		Status: domain.RewardStatus(r.Status),

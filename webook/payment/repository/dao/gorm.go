@@ -2,6 +2,7 @@
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/webook-project/webook/webook/payment/domain"
@@ -29,13 +30,31 @@ func (p *PaymentGORMDAO) FindExpiredPayment(
 	return res, err
 }
 
+func (p *PaymentGORMDAO) FindExpiredPaymentByID(
+	ctx context.Context,
+	lastID int64, limit int, t time.Time) ([]Payment, error) {
+	var res []Payment
+	err := p.db.WithContext(ctx).
+		Where("status = ? AND utime < ? AND id > ?",
+			uint8(domain.PaymentStatusInit), t.UnixMilli(), lastID).
+		Order("id ASC").
+		Limit(limit).
+		Find(&res).Error
+	return res, err
+}
+
 func (p *PaymentGORMDAO) UpdateTxnIDAndStatus(ctx context.Context,
 	bizTradeNo string,
 	txnID string, status domain.PaymentStatus) error {
+	prevStatus := uint8(domain.PaymentStatusInit)
+	if status == domain.PaymentStatusRefund {
+		prevStatus = uint8(domain.PaymentStatusSuccess)
+	}
 	return p.db.WithContext(ctx).
-		Where("biz_trade_no = ?", bizTradeNo).
+		Model(&Payment{}).
+		Where("biz_trade_no = ? AND status = ?", bizTradeNo, prevStatus).
 		Updates(map[string]any{
-			"txn_id": txnID,
+			"txn_id": sql.NullString{String: txnID, Valid: txnID != ""},
 			"status": status.AsUint8(),
 			"utime":  time.Now().UnixMilli(),
 		}).Error

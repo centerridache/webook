@@ -9,6 +9,5 @@ spec:
     - protocol: TCP
       port: 6379
       targetPort: 6379
-      nodePort: 30003
-  type: NodePort
+  type: ClusterIP
   

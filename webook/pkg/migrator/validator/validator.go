@@ -2,14 +2,14 @@
 
 import (
 	"context"
-
+	"errors"
 	"time"
 
+	"github.com/ecodeclub/ekit/slice"
+	"github.com/ecodeclub/ekit/syncx/atomicx"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	"github.com/webook-project/webook/webook/pkg/migrator"
 	"github.com/webook-project/webook/webook/pkg/migrator/events"
-	"github.com/ecodeclub/ekit/slice"
-	"github.com/ecodeclub/ekit/syncx/atomicx"
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 )
@@ -37,6 +37,7 @@ type Validator[T migrator.Entity] struct {
 	// <=0 说明直接退出校验循环
 	// > 0 真的 sleep
 	sleepInterval time.Duration
+	retryInterval time.Duration
 
 	fromBase func(ctx context.Context, offset int) (T, error)
 }
@@ -48,16 +49,39 @@ func NewValidator[T migrator.Entity](
 	l logger.LoggerV1,
 	p events.Producer) *Validator[T] {
 	highLoad := atomicx.NewValueOf[bool](false)
-	go func() {
-		// 在这里，去查询数据库的状态
-		// 你的校验代码不太可能是性能瓶颈，性能瓶颈一般在数据库
-		// 你也可以结合本地的 CPU，内存负载来判定
-	}()
-	res := &Validator[T]{base: base, target: target,
-		l: l, p: p, direction: direction,
-		highLoad: highLoad}
+	res := &Validator[T]{
+		base:          base,
+		target:        target,
+		l:             l,
+		p:             p,
+		direction:     direction,
+		batchSize:     100,
+		retryInterval: time.Second,
+		highLoad:      highLoad,
+	}
 	res.fromBase = res.fullFromBase
 	return res
+}
+
+func (v *Validator[T]) BatchSize(size int) *Validator[T] {
+	if size > 0 {
+		v.batchSize = size
+	}
+	return v
+}
+
+func sleepOrDone(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 func (v *Validator[T]) SleepInterval(i time.Duration) *Validator[T] {
@@ -113,45 +137,21 @@ func (v *Validator[T]) validateBaseToTarget(ctx context.Context) {
 		// 找一个类似的列，比如说 ctime (创建时间）
 		// TODO 作业。你改成批量，性能要好很多
 		src, err := v.fromBase(ctx, offset)
-		switch err {
-		case context.Canceled, context.DeadlineExceeded:
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			// 超时或者被人取消了
 			return
-		case nil:
+		case err == nil:
 			// 你真的查到了数据
 			// 要去 target 里面找对应的数据
 			var dst T
-			err = v.target.Where("id = ?", src.ID()).First(&dst).Error
+			err = v.target.WithContext(ctx).Where("id = ?", src.ID()).First(&dst).Error
 			// 我在这里，怎么办？
-			switch err {
-			case context.Canceled, context.DeadlineExceeded:
+			switch {
+			case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 				// 超时或者被人取消了
 				return
-			case nil:
-				// 找到了。你要开始比较
-				// 你怎么比较？
-				// 能不能这么比？
-				// 1. src == dst
-				// 这是利用反射来比
-				// 这个原则上是可以的。
-				//if reflect.DeepEqual(src, dst) {
-				//
-				//}
-				//var srcAny any = src
-				//if c1, ok := srcAny.(interface {
-				//	// 有没有自定义的比较逻辑
-				//	CompareTo(c2 migrator.Entity) bool
-				//}); ok {
-				//	// 有，我就用它的
-				//	if !c1.CompareTo(dst) {
-				//
-				//	}
-				//} else {
-				//	// 没有，我就用反射
-				//	if !reflect.DeepEqual(src, dst) {
-				//
-				//	}
-				//}
+			case err == nil:
 				if !src.CompareTo(dst) {
 					// 不相等
 					// 这时候，我要干嘛？上报给 Kafka，就是告知数据不一致
@@ -159,39 +159,31 @@ func (v *Validator[T]) validateBaseToTarget(ctx context.Context) {
 						events.InconsistentEventTypeUnequal)
 				}
 
-			case gorm.ErrRecordNotFound:
+			case errors.Is(err, gorm.ErrRecordNotFound):
 				// 这意味着，target 里面少了数据
 				v.notify(ctx, src.ID(),
 					events.InconsistentEventTypeTargetMissing)
 			default:
-				// 这里，要不要汇报，数据不一致？
-				// 你有两种做法：
-				// 1. 我认为，大概率数据是一致的，我记录一下日志，下一条
 				v.l.Error("查询 target 数据失败", logger.Error(err))
-				// 2. 我认为，出于保险起见，我应该报数据不一致，试着去修一下
-				// 如果真的不一致了，没事，修它
-				// 如果假的不一致（也就是数据一致），也没事，就是多余修了一次
-				// 不好用哪个 InconsistentType
 			}
 
-		case gorm.ErrRecordNotFound:
+		case errors.Is(err, gorm.ErrRecordNotFound):
 			// 比完了。没数据了，全量校验结束了
-			// 同时支持全量校验和增量校验，你这里就不能直接返回
-			// 在这里，你要考虑：有些情况下，用户希望退出，有些情况下。用户希望继续
-			// 当用户希望继续的时候，你要 sleep 一下
 			if v.sleepInterval <= 0 {
 				return
 			}
-			time.Sleep(v.sleepInterval)
+			if !sleepOrDone(ctx, v.sleepInterval) {
+				return
+			}
 			continue
 		default:
-			// 数据库错误
+			// 数据库错误，不要跳过当前行
 			v.l.Error("校验数据，查询 base 出错",
 				logger.Error(err))
-			// 课堂演示方便，你可以删掉
-			time.Sleep(time.Second)
-			// offset 最好是挪一下
-			// 这里要不要挪
+			if !sleepOrDone(ctx, v.retryInterval) {
+				return
+			}
+			continue
 		}
 		offset++
 	}
@@ -262,74 +254,76 @@ func (v *Validator[T]) intrFromBase(ctx context.Context, offset int) (T, error) 
 // A 在删除之前，已经被修改过了，那么 A 在 target 里面的 utime 就是今天了
 func (v *Validator[T]) validateTargetToBase(ctx context.Context) {
 	// 先找 target，再找 base，找出 base 中已经被删除的
-	// 理论上来说，就是 target 里面一条条找
 	offset := 0
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		dbCtx, cancel := context.WithTimeout(ctx, time.Second)
 
 		var dstTs []T
 		err := v.target.WithContext(dbCtx).
 			Where("utime > ?", v.utime).
 			Select("id").
-			// WHERE 条件二分查找 COUNT
 			Offset(offset).Limit(v.batchSize).
 			Order("utime").Find(&dstTs).Error
 		cancel()
-		if len(dstTs) == 0 {
-			// 没数据了。直接返回
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return
+		case errors.Is(err, gorm.ErrRecordNotFound):
 			if v.sleepInterval <= 0 {
 				return
 			}
-			time.Sleep(v.sleepInterval)
+			if !sleepOrDone(ctx, v.sleepInterval) {
+				return
+			}
+			continue
+		case err != nil:
+			v.l.Error("查询target 失败", logger.Error(err))
+			if !sleepOrDone(ctx, v.retryInterval) {
+				return
+			}
 			continue
 		}
-		switch err {
-		case context.Canceled, context.DeadlineExceeded:
-			// 超时或者被人取消了
-			return
-		// 正常来说，gorm 在 Find 方法接收的是切片的时候，不会返回 gorm.ErrRecordNotFound
-		case gorm.ErrRecordNotFound:
-			// 没数据了。直接返回
+		if len(dstTs) == 0 {
 			if v.sleepInterval <= 0 {
 				return
 			}
-			time.Sleep(v.sleepInterval)
+			if !sleepOrDone(ctx, v.sleepInterval) {
+				return
+			}
 			continue
-		case nil:
-			ids := slice.Map(dstTs, func(idx int, t T) int64 {
+		}
+		ids := slice.Map(dstTs, func(idx int, t T) int64 {
+			return t.ID()
+		})
+		baseCtx, baseCancel := context.WithTimeout(ctx, time.Second)
+		var srcTs []T
+		err = v.base.WithContext(baseCtx).Where("id IN ?", ids).Find(&srcTs).Error
+		baseCancel()
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			v.notifyBaseMissing(ctx, ids)
+		case err == nil:
+			srcIds := slice.Map(srcTs, func(idx int, t T) int64 {
 				return t.ID()
 			})
-			// 可以直接用 NOT IN
-			var srcTs []T
-			err = v.base.Where("id IN ?", ids).Find(&srcTs).Error
-			switch err {
-			case context.Canceled, context.DeadlineExceeded:
-				// 超时或者被人取消了
-				return
-			case gorm.ErrRecordNotFound:
-				v.notifyBaseMissing(ctx, ids)
-			case nil:
-				srcIds := slice.Map(srcTs, func(idx int, t T) int64 {
-					return t.ID()
-				})
-				// 计算差集
-				// 也就是，src 里面的咩有的
-				diff := slice.DiffSet(ids, srcIds)
-				v.notifyBaseMissing(ctx, diff)
-			// 全没有
-			default:
-				// 记录日志
-			}
+			diff := slice.DiffSet(ids, srcIds)
+			v.notifyBaseMissing(ctx, diff)
 		default:
-			// 记录日志，continue 掉
-			v.l.Error("查询target 失败", logger.Error(err))
+			v.l.Error("查询 base 失败", logger.Error(err))
 		}
 		offset += len(dstTs)
 		if len(dstTs) < v.batchSize {
 			if v.sleepInterval <= 0 {
 				return
 			}
-			time.Sleep(v.sleepInterval)
+			if !sleepOrDone(ctx, v.sleepInterval) {
+				return
+			}
 		}
 	}
 }

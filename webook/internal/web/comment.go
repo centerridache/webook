@@ -2,8 +2,11 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	commentv1 "github.com/webook-project/webook/webook/api/proto/gen/comment/v1"
 	"github.com/webook-project/webook/webook/internal/service"
@@ -16,6 +19,30 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+const (
+	defaultCommentLimit = 20
+	maxCommentLimit     = 100
+	maxCommentRunes     = 500
+	commentRPCTimeout   = 3 * time.Second
+)
+
+func clampCommentLimit(limit int64) int64 {
+	if limit <= 0 {
+		return defaultCommentLimit
+	}
+	if limit > maxCommentLimit {
+		return maxCommentLimit
+	}
+	return limit
+}
+
+func commentRequestContext(ctx *gin.Context) context.Context {
+	if ctx != nil && ctx.Request != nil {
+		return ctx.Request.Context()
+	}
+	return context.Background()
+}
 
 type CommentHandler struct {
 	client  commentv1.CommentServiceClient
@@ -35,46 +62,66 @@ func (h *CommentHandler) RegisterRoutes(server *gin.Engine) {
 }
 
 func (h *CommentHandler) List(ctx *gin.Context, req CommentListReq) (ginx.Result, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	baseCtx := commentRequestContext(ctx)
+	rpcCtx, cancel := context.WithTimeout(baseCtx, commentRPCTimeout)
 	defer cancel()
 	resp, err := h.client.GetCommentList(rpcCtx, &commentv1.CommentListRequest{
 		Biz:   req.Biz,
 		Bizid: req.BizID,
 		MinId: req.MinID,
-		Limit: req.Limit,
+		Limit: clampCommentLimit(req.Limit),
 	})
 	if err != nil {
 		return ginx.Result{Code: 5, Msg: "评论服务暂不可用"}, err
 	}
 	data := convertCommentList(resp.GetComments())
-	h.fillNicknames(ctx, data)
+	h.fillNicknames(baseCtx, data)
 	return ginx.Result{Data: data}, nil
 }
 
 func (h *CommentHandler) Replies(ctx *gin.Context, req CommentRepliesReq) (ginx.Result, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	baseCtx := commentRequestContext(ctx)
+	rpcCtx, cancel := context.WithTimeout(baseCtx, commentRPCTimeout)
 	defer cancel()
 	resp, err := h.client.GetMoreReplies(rpcCtx, &commentv1.GetMoreRepliesRequest{
 		Rid:   req.Rid,
 		MaxId: req.MaxID,
-		Limit: req.Limit,
+		Limit: clampCommentLimit(req.Limit),
 	})
 	if err != nil {
 		return ginx.Result{Code: 5, Msg: "评论服务暂不可用"}, err
 	}
 	data := convertCommentList(resp.GetReplies())
-	h.fillNicknames(ctx, data)
+	h.fillNicknames(baseCtx, data)
 	return ginx.Result{Data: data}, nil
 }
 
 func (h *CommentHandler) Create(ctx *gin.Context, req CreateCommentReq, uc ijwt.UserClaims) (ginx.Result, error) {
-	rpcCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	if req.BizID <= 0 {
+		return ginx.Result{Code: 4, Msg: "参数错误"}, nil
+	}
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		return ginx.Result{Code: 4, Msg: "评论内容不能为空"}, nil
+	}
+	if utf8.RuneCountInString(content) > maxCommentRunes {
+		return ginx.Result{Code: 4, Msg: "评论内容不能超过500字"}, nil
+	}
+	if combo := hitRiskCombo(content, builtInStrictRiskCombos); combo != "" {
+		return ginx.Result{Code: 4, Msg: fmt.Sprintf("评论内容命中高风险组合词：%s", combo)}, nil
+	}
+	if hit := hitBlockedWords(content, getModerationConfig().BlockWords); hit != "" {
+		return ginx.Result{Code: 4, Msg: fmt.Sprintf("评论内容包含敏感词：%s", hit)}, nil
+	}
+
+	baseCtx := commentRequestContext(ctx)
+	rpcCtx, cancel := context.WithTimeout(baseCtx, commentRPCTimeout)
 	defer cancel()
 	comment := &commentv1.Comment{
 		Uid:     uc.Id,
 		Biz:     req.Biz,
 		Bizid:   req.BizID,
-		Content: req.Content,
+		Content: content,
 	}
 	if req.RootCommentID > 0 {
 		comment.RootComment = &commentv1.Comment{Id: req.RootCommentID}
@@ -90,9 +137,9 @@ func (h *CommentHandler) Create(ctx *gin.Context, req CreateCommentReq, uc ijwt.
 }
 
 func (h *CommentHandler) Delete(ctx *gin.Context, req DeleteCommentReq, uc ijwt.UserClaims) (ginx.Result, error) {
-	base := ctx.Request.Context()
+	base := commentRequestContext(ctx)
 	rpcCtx := metadata.AppendToOutgoingContext(base, "x-operator-uid", strconv.FormatInt(uc.Id, 10))
-	rpcCtx, cancel := context.WithTimeout(rpcCtx, 3*time.Second)
+	rpcCtx, cancel := context.WithTimeout(rpcCtx, commentRPCTimeout)
 	defer cancel()
 	_, err := h.client.DeleteComment(rpcCtx, &commentv1.DeleteCommentRequest{Id: req.ID})
 	if err != nil {
@@ -200,7 +247,7 @@ func formatPBTime(ts *timestamppb.Timestamp) string {
 }
 
 func (h *CommentHandler) fillNicknames(ctx context.Context, comments []CommentVO) {
-	if h.userSvc == nil {
+	if h.userSvc == nil || len(comments) == 0 {
 		return
 	}
 	uidSet := make(map[int64]struct{}, len(comments))
@@ -208,12 +255,18 @@ func (h *CommentHandler) fillNicknames(ctx context.Context, comments []CommentVO
 	if len(uidSet) == 0 {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	profileCtx, cancel := context.WithTimeout(ctx, commentRPCTimeout)
+	defer cancel()
+
 	nicknames := make(map[int64]string, len(uidSet))
 	for uid := range uidSet {
-		if uid <= 0 {
+		if uid <= 0 || profileCtx.Err() != nil {
 			continue
 		}
-		u, err := h.userSvc.Profile(ctx, uid)
+		u, err := h.userSvc.Profile(profileCtx, uid)
 		if err != nil || u.Nickname == "" {
 			continue
 		}
@@ -226,18 +279,7 @@ func (h *CommentHandler) fillNicknames(ctx context.Context, comments []CommentVO
 
 func collectUIDs(comments []CommentVO, set map[int64]struct{}) {
 	for i := range comments {
-		if comments[i].UID > 0 {
-			set[comments[i].UID] = struct{}{}
-		}
-		if comments[i].RootComment != nil {
-			collectCommentUID(comments[i].RootComment, set)
-		}
-		if comments[i].ParentComment != nil {
-			collectCommentUID(comments[i].ParentComment, set)
-		}
-		for j := range comments[i].Replies {
-			collectUIDs(comments[i].Replies[j:j+1], set)
-		}
+		collectCommentUID(&comments[i], set)
 	}
 }
 
@@ -253,6 +295,9 @@ func collectCommentUID(comment *CommentVO, set map[int64]struct{}) {
 	}
 	if comment.ParentComment != nil {
 		collectCommentUID(comment.ParentComment, set)
+	}
+	for i := range comment.Replies {
+		collectCommentUID(&comment.Replies[i], set)
 	}
 }
 

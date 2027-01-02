@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/webook-project/webook/webook/internal/domain"
+	userevt "github.com/webook-project/webook/webook/internal/events/user"
 	"github.com/webook-project/webook/webook/internal/repository"
 	repomocks "github.com/webook-project/webook/webook/internal/repository/mocks"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -245,4 +247,172 @@ func TestUserService_FindOrCreateByWechat(t *testing.T) {
 			assert.Equal(t, tc.wantUser, u)
 		})
 	}
+}
+
+type captureUserSyncProducer struct {
+	ch          chan userevt.SyncUserEvent
+	hasDeadline chan bool
+	err         error
+}
+
+func newCaptureUserSyncProducer() *captureUserSyncProducer {
+	return &captureUserSyncProducer{
+		ch:          make(chan userevt.SyncUserEvent, 4),
+		hasDeadline: make(chan bool, 4),
+	}
+}
+
+func (p *captureUserSyncProducer) ProduceSyncUserEvent(ctx context.Context, evt userevt.SyncUserEvent) error {
+	_, ok := ctx.Deadline()
+	p.hasDeadline <- ok
+	p.ch <- evt
+	return p.err
+}
+
+func TestUserService_SearchSyncProducerEvents(t *testing.T) {
+	t.Run("SignUp resolves ID and emits async even when request ctx cancels", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		repo := repomocks.NewMockUserRepository(ctrl)
+		repo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+		repo.EXPECT().FindByEmail(gomock.Any(), "new@example.com").
+			Return(domain.User{Id: 10, Email: "new@example.com", Nickname: "Newbie"}, nil)
+
+		svc := NewUserService(repo, &logger.NopLogger{}).(*UserServiceStruct)
+		prod := newCaptureUserSyncProducer()
+		svc.SetSearchSyncProducer(prod)
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		err := svc.SignUp(reqCtx, domain.User{Email: "new@example.com", Password: "Password123!", Nickname: "Newbie"})
+		cancel() // cancel immediately after return; async emission must still succeed
+		require.NoError(t, err)
+
+		select {
+		case evt := <-prod.ch:
+			assert.Equal(t, userevt.SyncUserEvent{Id: 10, Email: "new@example.com", Nickname: "Newbie"}, evt)
+			assert.True(t, <-prod.hasDeadline)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for SignUp sync user event")
+		}
+	})
+
+	t.Run("CompleteRegistration emits for new email user", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		repo := repomocks.NewMockUserRepository(ctrl)
+		gomock.InOrder(
+			repo.EXPECT().FindByEmail(gomock.Any(), "reg@example.com").Return(domain.User{}, repository.ErrUserNotFound),
+			repo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil),
+			repo.EXPECT().FindByEmail(gomock.Any(), "reg@example.com").Return(domain.User{Id: 21, Email: "reg@example.com"}, nil),
+		)
+
+		svc := NewUserService(repo, &logger.NopLogger{}).(*UserServiceStruct)
+		prod := newCaptureUserSyncProducer()
+		svc.SetSearchSyncProducer(prod)
+
+		u, err := svc.CompleteRegistration(context.Background(), "reg@example.com", true, "Pass123!")
+		require.NoError(t, err)
+		assert.Equal(t, int64(21), u.Id)
+
+		select {
+		case evt := <-prod.ch:
+			assert.Equal(t, userevt.SyncUserEvent{Id: 21, Email: "reg@example.com"}, evt)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for CompleteRegistration sync event")
+		}
+	})
+
+	t.Run("Edit hydrates email/phone and emits updated nickname", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		repo := repomocks.NewMockUserRepository(ctrl)
+		repo.EXPECT().UpdateById(gomock.Any(), domain.User{Id: 33, Nickname: "UpdatedNick"}).Return(nil)
+		repo.EXPECT().FindById(gomock.Any(), int64(33)).
+			Return(domain.User{Id: 33, Email: "u33@example.com", Phone: "13900000033", Nickname: "UpdatedNick"}, nil)
+
+		svc := NewUserService(repo, &logger.NopLogger{}).(*UserServiceStruct)
+		prod := newCaptureUserSyncProducer()
+		svc.SetSearchSyncProducer(prod)
+
+		require.NoError(t, svc.Edit(context.Background(), domain.User{Id: 33, Nickname: "UpdatedNick"}))
+
+		select {
+		case evt := <-prod.ch:
+			assert.Equal(t, userevt.SyncUserEvent{
+				Id:       33,
+				Email:    "u33@example.com",
+				Phone:    "13900000033",
+				Nickname: "UpdatedNick",
+			}, evt)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for Edit sync event")
+		}
+	})
+
+	t.Run("FindOrCreate emits only for new user and not existing user", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		repo := repomocks.NewMockUserRepository(ctrl)
+		gomock.InOrder(
+			repo.EXPECT().FindByPhone(gomock.Any(), "13800000001").Return(domain.User{Id: 50, Phone: "13800000001"}, nil),
+			repo.EXPECT().FindByPhone(gomock.Any(), "13800000002").Return(domain.User{}, repository.ErrUserNotFound),
+			repo.EXPECT().Create(gomock.Any(), domain.User{Phone: "13800000002"}).Return(nil),
+			repo.EXPECT().FindByPhone(gomock.Any(), "13800000002").Return(domain.User{Id: 51, Phone: "13800000002"}, nil),
+		)
+
+		svc := NewUserService(repo, &logger.NopLogger{}).(*UserServiceStruct)
+		prod := newCaptureUserSyncProducer()
+		svc.SetSearchSyncProducer(prod)
+
+		existing, err := svc.FindOrCreate(context.Background(), "13800000001")
+		require.NoError(t, err)
+		assert.Equal(t, int64(50), existing.Id)
+		select {
+		case evt := <-prod.ch:
+			t.Fatalf("unexpected sync event for existing user: %+v", evt)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		created, err := svc.FindOrCreate(context.Background(), "13800000002")
+		require.NoError(t, err)
+		assert.Equal(t, int64(51), created.Id)
+		select {
+		case evt := <-prod.ch:
+			assert.Equal(t, userevt.SyncUserEvent{Id: 51, Phone: "13800000002"}, evt)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for FindOrCreate new user sync event")
+		}
+	})
+
+	t.Run("FindOrCreateByWechat emits only for new user", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		info := domain.WeChatInfo{OpenID: "wx-sync-1", UnionID: "wx-u-1"}
+		repo := repomocks.NewMockUserRepository(ctrl)
+		gomock.InOrder(
+			repo.EXPECT().FindByWechat(gomock.Any(), "wx-sync-1").Return(domain.User{}, repository.ErrUserNotFound),
+			repo.EXPECT().Create(gomock.Any(), domain.User{WeChatInfo: info}).Return(nil),
+			repo.EXPECT().FindByWechat(gomock.Any(), "wx-sync-1").Return(domain.User{Id: 66, WeChatInfo: info, Nickname: "WXUser"}, nil),
+		)
+
+		svc := NewUserService(repo, &logger.NopLogger{}).(*UserServiceStruct)
+		prod := newCaptureUserSyncProducer()
+		svc.SetSearchSyncProducer(prod)
+
+		u, err := svc.FindOrCreateByWechat(context.Background(), info)
+		require.NoError(t, err)
+		assert.Equal(t, int64(66), u.Id)
+
+		select {
+		case evt := <-prod.ch:
+			assert.Equal(t, userevt.SyncUserEvent{Id: 66, Nickname: "WXUser"}, evt)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for FindOrCreateByWechat sync event")
+		}
+	})
 }

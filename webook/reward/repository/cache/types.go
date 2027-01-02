@@ -9,4 +9,5 @@ import (
 type RewardCache interface {
 	GetCachedCodeURL(ctx context.Context, r domain.Reward) (domain.CodeURL, error)
 	CachedCodeURL(ctx context.Context, cu domain.CodeURL, r domain.Reward) error
+	DeleteCachedCodeURL(ctx context.Context, r domain.Reward) error
 }
