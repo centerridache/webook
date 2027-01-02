@@ -32,7 +32,10 @@ func (h *UserElasticDAO) Search(ctx context.Context, keywords []string) ([]User,
 	if err != nil {
 		return nil, err
 	}
-	res := make([]User, 0, resp.Hits.TotalHits.Value)
+	if resp == nil || resp.Hits == nil {
+		return []User{}, nil
+	}
+	res := make([]User, 0, len(resp.Hits.Hits))
 	for _, hit := range resp.Hits.Hits {
 		var u User
 		err = json.Unmarshal(hit.Source, &u)

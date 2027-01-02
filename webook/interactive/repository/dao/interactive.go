@@ -14,12 +14,12 @@ var ErrDataNotFound = gorm.ErrRecordNotFound
 //go:generate mockgen -source=./interactive.go -package=daomocks -destination=mocks/interactive.mock.go InteractiveDAO
 type InteractiveDAO interface {
 	IncrReadCnt(ctx context.Context, biz string, bizId int64) error
-	InsertLikeInfo(ctx context.Context, biz string, bizId, uid int64) error
+	InsertLikeInfo(ctx context.Context, biz string, bizId, uid int64) (bool, error)
 	GetLikeInfo(ctx context.Context, biz string, bizId, uid int64) (UserLikeBiz, error)
-	DeleteLikeInfo(ctx context.Context, biz string, bizId, uid int64) error
+	DeleteLikeInfo(ctx context.Context, biz string, bizId, uid int64) (bool, error)
 	Get(ctx context.Context, biz string, bizId int64) (Interactive, error)
 	InsertCollectionBiz(ctx context.Context, cb UserCollectionBiz) error
-	DeleteCollectionBiz(ctx context.Context, biz string, bizId, uid int64) error
+	DeleteCollectionBiz(ctx context.Context, biz string, bizId, uid int64) (bool, error)
 	GetCollectionInfo(ctx context.Context, biz string, bizId, uid int64) (UserCollectionBiz, error)
 	BatchIncrReadCnt(ctx context.Context, bizs []string, ids []int64) error
 	GetByIds(ctx context.Context, biz string, ids []int64) ([]Interactive, error)
@@ -50,9 +50,10 @@ func (dao *GORMInteractiveDAO) GetCollectionInfo(ctx context.Context, biz string
 	return res, err
 }
 
-func (dao *GORMInteractiveDAO) DeleteCollectionBiz(ctx context.Context, biz string, bizId, uid int64) error {
+func (dao *GORMInteractiveDAO) DeleteCollectionBiz(ctx context.Context, biz string, bizId, uid int64) (bool, error) {
 	now := time.Now().UnixMilli()
-	return dao.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var changed bool
+	err := dao.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Where("biz = ? AND biz_id = ? AND uid = ?", biz, bizId, uid).Delete(&UserCollectionBiz{})
 		if res.Error != nil {
 			return res.Error
@@ -61,19 +62,15 @@ func (dao *GORMInteractiveDAO) DeleteCollectionBiz(ctx context.Context, biz stri
 			// 幂等语义：不存在收藏记录时不扣减
 			return nil
 		}
-		return tx.Clauses(clause.OnConflict{
-			DoUpdates: clause.Assignments(map[string]any{
-				"collect_cnt": gorm.Expr("`collect_cnt`-1"),
+		changed = true
+		return tx.Model(&Interactive{}).
+			Where("biz = ? AND biz_id = ?", biz, bizId).
+			Updates(map[string]any{
+				"collect_cnt": gorm.Expr("CASE WHEN `collect_cnt` > 0 THEN `collect_cnt` - 1 ELSE 0 END"),
 				"utime":       now,
-			}),
-		}).Create(&Interactive{
-			CollectCnt: 1,
-			Ctime:      now,
-			Utime:      now,
-			Biz:        biz,
-			BizId:      bizId,
-		}).Error
+			}).Error
 	})
+	return changed, err
 }
 
 // InsertCollectionBiz 插入收藏记录，并且更新计数
@@ -101,25 +98,39 @@ func (dao *GORMInteractiveDAO) InsertCollectionBiz(ctx context.Context, cb UserC
 	})
 }
 
-func (dao *GORMInteractiveDAO) InsertLikeInfo(ctx context.Context, biz string, bizId, uid int64) error {
+func (dao *GORMInteractiveDAO) InsertLikeInfo(ctx context.Context, biz string, bizId, uid int64) (bool, error) {
 	now := time.Now().UnixMilli()
+	var changed bool
 	err := dao.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		err := tx.Clauses(clause.OnConflict{
-			DoUpdates: clause.Assignments(map[string]any{
+		// 1. 若已有取消点赞的历史记录（status = 0），将其重新激活为 1
+		res := tx.Model(&UserLikeBiz{}).
+			Where("biz = ? AND biz_id = ? AND uid = ? AND status = ?", biz, bizId, uid, 0).
+			Updates(map[string]any{
 				"status": 1,
 				"utime":  now,
-			}),
-		}).Create(&UserLikeBiz{
-			Uid:    uid,
-			Ctime:  now,
-			Utime:  now,
-			Biz:    biz,
-			BizId:  bizId,
-			Status: 1,
-		}).Error
-		if err != nil {
-			return err
+			})
+		if res.Error != nil {
+			return res.Error
 		}
+		if res.RowsAffected == 0 {
+			// 2. 首次插入；若 (biz, biz_id, uid) 已存在且 status = 1 则冲突忽略（RowsAffected == 0）
+			res = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&UserLikeBiz{
+				Uid:    uid,
+				Ctime:  now,
+				Utime:  now,
+				Biz:    biz,
+				BizId:  bizId,
+				Status: 1,
+			})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				// 幂等语义：用户已点赞，不再重复累加 like_cnt
+				return nil
+			}
+		}
+		changed = true
 		return tx.Clauses(clause.OnConflict{
 			DoUpdates: clause.Assignments(map[string]any{
 				"like_cnt": gorm.Expr("`like_cnt`+1"),
@@ -133,11 +144,12 @@ func (dao *GORMInteractiveDAO) InsertLikeInfo(ctx context.Context, biz string, b
 			BizId:   bizId,
 		}).Error
 	})
-	return err
+	return changed, err
 }
 
-func (dao *GORMInteractiveDAO) DeleteLikeInfo(ctx context.Context, biz string, bizId, uid int64) error {
+func (dao *GORMInteractiveDAO) DeleteLikeInfo(ctx context.Context, biz string, bizId, uid int64) (bool, error) {
 	now := time.Now().UnixMilli()
+	var changed bool
 	err := dao.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&UserLikeBiz{}).
 			Where("biz = ? AND biz_id = ? AND uid = ? AND status = ?", biz, bizId, uid, 1).
@@ -153,20 +165,15 @@ func (dao *GORMInteractiveDAO) DeleteLikeInfo(ctx context.Context, biz string, b
 			// 没有有效点赞记录时，按幂等语义处理，不再扣减点赞计数。
 			return nil
 		}
-		return tx.Clauses(clause.OnConflict{
-			DoUpdates: clause.Assignments(map[string]any{
-				"like_cnt": gorm.Expr("`like_cnt`-1"),
+		changed = true
+		return tx.Model(&Interactive{}).
+			Where("biz = ? AND biz_id = ?", biz, bizId).
+			Updates(map[string]any{
+				"like_cnt": gorm.Expr("CASE WHEN `like_cnt` > 0 THEN `like_cnt` - 1 ELSE 0 END"),
 				"utime":    now,
-			}),
-		}).Create(&Interactive{
-			LikeCnt: 1,
-			Ctime:   now,
-			Utime:   now,
-			Biz:     biz,
-			BizId:   bizId,
-		}).Error
+			}).Error
 	})
-	return err
+	return changed, err
 }
 
 func NewGORMInteractiveDAO(db *gorm.DB) InteractiveDAO {

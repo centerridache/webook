@@ -101,7 +101,10 @@ func (svc *UserServiceStruct) FindOrCreate(ctx context.Context,
 	phone string) (domain.User, error) {
 	// 先根据手机号查询用户是否存在
 	u, err := svc.repo.FindByPhone(ctx, phone)
-	if err != repository.ErrUserNotFound {
+	if err == nil {
+		return u, nil
+	}
+	if !errors.Is(err, repository.ErrUserNotFound) {
 		return domain.User{}, err
 	}
 	// 需要将 phone 脱敏之后打出来
@@ -184,9 +187,12 @@ func (svc *UserServiceStruct) CompleteRegistration(ctx context.Context, account 
 
 func (svc *UserServiceStruct) FindOrCreateByWechat(ctx context.Context,
 	info domain.WeChatInfo) (domain.User, error) {
-	// 先根据手机号查询用户是否存在
+	// 先根据微信 OpenID 查询用户是否存在
 	u, err := svc.repo.FindByWechat(ctx, info.OpenID)
-	if err != repository.ErrUserNotFound {
+	if err == nil {
+		return u, nil
+	}
+	if !errors.Is(err, repository.ErrUserNotFound) {
 		return domain.User{}, err
 	}
 	// 如果用户不存在，创建新用户

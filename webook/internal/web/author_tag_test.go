@@ -161,6 +161,8 @@ func TestAuthorTagHandler_PublicProfileAndPublishedFilter(t *testing.T) {
 
 	artSvc := svcmocks.NewMockArticleService(ctrl)
 	artSvc.EXPECT().List(gomock.Any(), int64(2), 0, 100).Return(authorArticles, nil).Times(2)
+	artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(501), int64(0)).Return(authorArticles[0], nil)
+	artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(502), int64(0)).Return(authorArticles[1], nil)
 
 	followSvc := followmocks.NewMockFollowServiceClient(ctrl)
 	followSvc.EXPECT().GetFollowStatic(gomock.Any(), &followv1.GetFollowStaticRequest{Followee: 2}).Return(&followv1.GetFollowStaticResponse{
@@ -238,4 +240,81 @@ func TestAuthorTagHandler_PublicProfileAndPublishedFilter(t *testing.T) {
 	assert.Equal(t, int64(501), artBody.Data.Items[0].Id)
 	assert.Equal(t, "OpenTelemetry 全链路实战", artBody.Data.Items[0].Title)
 	assert.Equal(t, int64(300), artBody.Data.Items[0].ReadCnt)
+}
+
+func TestAuthorTagHandler_GetBizTags_IgnoresSpoofedAuthorIdAndAttachBizAllowlist(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	tagCli := &stubTagSvcClient{
+		userTags: map[int64][]*tagv1.Tag{
+			2: {{Id: 31, Name: "私密标签", Uid: 2}},
+		},
+		bizTags: map[int64][]*tagv1.Tag{
+			601: {{Id: 31, Name: "私密标签", Uid: 2}},
+			602: {{Id: 31, Name: "公开标签", Uid: 2}},
+		},
+	}
+
+	artSvc := svcmocks.NewMockArticleService(ctrl)
+	// 访客 uid=1 伪造 author_id=2 尝试读取作者 2 的草稿 601 标签 -> 必须忽略 req.AuthorId 并返回空列表
+	artSvc.EXPECT().GetById(gomock.Any(), int64(601)).Return(domain.Article{
+		Id:     601,
+		Status: domain.ArticleStatusUnPublished,
+		Author: domain.Author{Id: 2},
+	}, nil)
+	artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(601), int64(1)).Return(domain.Article{}, assert.AnError)
+
+	// 访客 uid=1 读取已发布文章 602 -> 允许
+	artSvc.EXPECT().GetById(gomock.Any(), int64(602)).Return(domain.Article{
+		Id:     602,
+		Status: domain.ArticleStatusPublished,
+		Author: domain.Author{Id: 2},
+	}, nil)
+	artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(602), int64(1)).Return(domain.Article{
+		Id:     602,
+		Status: domain.ArticleStatusPublished,
+		Author: domain.Author{Id: 2},
+	}, nil)
+
+	hdl := NewAuthorTagHandler(tagCli, nil, artSvc, nil, nil, logger.NopLogger{})
+	server := gin.New()
+	server.Use(func(ctx *gin.Context) {
+		ctx.Set("users", ijwt.UserClaims{Id: 1})
+	})
+	hdl.RegisterRoutes(server)
+
+	// 1. 伪造 author_id=2 读取他人草稿 601 的标签 -> 空数组
+	req1, _ := http.NewRequest(http.MethodPost, "/tags/biz", bytes.NewBufferString(`{"biz":"article","biz_id":601,"author_id":2}`))
+	req1.Header.Set("Content-Type", "application/json")
+	resp1 := httptest.NewRecorder()
+	server.ServeHTTP(resp1, req1)
+	var body1 struct {
+		Code int     `json:"code"`
+		Data []TagVO `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(resp1.Body.Bytes(), &body1))
+	assert.Empty(t, body1.Data)
+
+	// 2. 已发布文章 602 正常返回标签
+	req2, _ := http.NewRequest(http.MethodPost, "/tags/biz", bytes.NewBufferString(`{"biz":"ARTICLE","biz_id":602}`))
+	req2.Header.Set("Content-Type", "application/json")
+	resp2 := httptest.NewRecorder()
+	server.ServeHTTP(resp2, req2)
+	var body2 struct {
+		Code int     `json:"code"`
+		Data []TagVO `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(resp2.Body.Bytes(), &body2))
+	require.Len(t, body2.Data, 1)
+	assert.Equal(t, int64(31), body2.Data[0].Id)
+
+	// 3. AttachTags 拒绝白名单之外的 biz
+	req3, _ := http.NewRequest(http.MethodPost, "/tags/attach", bytes.NewBufferString(`{"biz":"comment","biz_id":602,"tids":[31]}`))
+	req3.Header.Set("Content-Type", "application/json")
+	resp3 := httptest.NewRecorder()
+	server.ServeHTTP(resp3, req3)
+	var res3 Result
+	require.NoError(t, json.Unmarshal(resp3.Body.Bytes(), &res3))
+	assert.Equal(t, 4, res3.Code)
 }

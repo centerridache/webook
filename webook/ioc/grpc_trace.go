@@ -1,8 +1,13 @@
 ﻿package ioc
 
 import (
+	"crypto/tls"
+	"strings"
+
+	"github.com/spf13/viper"
 	grpcotel "github.com/webook-project/webook/webook/pkg/grpcx/otel"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	grpcresolver "google.golang.org/grpc/resolver"
 )
@@ -15,6 +20,21 @@ func grpcClientOpts(bd grpcresolver.Builder, secure bool) []grpc.DialOption {
 	}
 	if !secure {
 		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	} else {
+		var creds credentials.TransportCredentials
+		if caFile := strings.TrimSpace(viper.GetString("grpc.tls.ca_file")); caFile != "" {
+			serverName := strings.TrimSpace(viper.GetString("grpc.tls.server_name"))
+			c, err := credentials.NewClientTLSFromFile(caFile, serverName)
+			if err != nil {
+				panic(err)
+			}
+			creds = c
+		} else {
+			creds = credentials.NewTLS(&tls.Config{
+				MinVersion: tls.VersionTLS12,
+			})
+		}
+		opts = append(opts, grpc.WithTransportCredentials(creds))
 	}
 	return opts
 }

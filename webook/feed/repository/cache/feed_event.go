@@ -43,6 +43,9 @@ func (f *feedEventCache) GetFollowees(ctx context.Context, follower int64) ([]in
 	if errors.Is(err, redis.Nil) {
 		return nil, FolloweesNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	var followees []int64
 	err = json.Unmarshal([]byte(res), &followees)
 	if err != nil {

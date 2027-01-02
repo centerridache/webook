@@ -45,10 +45,12 @@ func (r *RedisArticleCache) GetFirstPage(ctx context.Context, author int64) ([]d
 }
 
 func (r *RedisArticleCache) SetFirstPage(ctx context.Context, author int64, article []domain.Article) error {
-	for i := 0; i < len(article); i++ {
-		article[i].Content = article[i].Abstract()
+	copied := make([]domain.Article, len(article))
+	copy(copied, article)
+	for i := range copied {
+		copied[i].Content = copied[i].Abstract()
 	}
-	data, err := json.Marshal(article)
+	data, err := json.Marshal(copied)
 	if err != nil {
 		return err
 	}

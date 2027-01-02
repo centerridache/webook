@@ -44,6 +44,11 @@ func NewCachedRankingRepository(
 
 func (c *CachedRankingRepository) ReplaceTopN(ctx context.Context,
 	arts []domain.Article) error {
-	_ = c.local.Set(ctx, arts)
-	return c.redis.Set(ctx, arts)
+	cloned := make([]domain.Article, len(arts))
+	copy(cloned, arts)
+	for i := range cloned {
+		cloned[i].Content = ""
+	}
+	_ = c.local.Set(ctx, cloned)
+	return c.redis.Set(ctx, cloned)
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/viper"
-	"go.uber.org/zap"
 )
 
 const (
@@ -59,7 +58,7 @@ func resolveSecret(envKey, viperKey, fallback string) string {
 	}
 	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") ||
 		strings.EqualFold(strings.TrimSpace(os.Getenv("WEBOOK_ENV")), "prod") {
-		zap.L().Warn("生产环境未配置 JWT 密钥环境变量，请立即设置 " + envKey)
+		panic(fmt.Sprintf("生产环境未配置 JWT 密钥，必须设置环境变量 %s 或配置项 %s", envKey, viperKey))
 	}
 	return fallback
 }
@@ -133,11 +132,18 @@ func (h *RedisJWTHandler) SetLoginToken(ctx *gin.Context, uid int64) error {
 	return h.setRefreshToken(ctx, uid, ssid)
 }
 
-// RotateTokens 刷新时将旧 ssid 写入吊销名单并签发全新长短 Token，实现 refresh_token 一次性轮换。
+// RotateTokens 刷新时原子将旧 ssid 写入吊销名单（SetNX 防并发双签发）并签发全新长短 Token，实现 refresh_token 一次性轮换。
 func (h *RedisJWTHandler) RotateTokens(ctx *gin.Context, uid int64, oldSsid string) error {
-	if oldSsid != "" && h.cmd != nil {
-		if err := h.cmd.Set(ctx, fmt.Sprintf("users:ssid:%s", oldSsid), "rotated", h.refreshTTL).Err(); err != nil {
+	if oldSsid == "" {
+		return errors.New("empty session id")
+	}
+	if h.cmd != nil {
+		ok, err := h.cmd.SetNX(ctx, fmt.Sprintf("users:ssid:%s", oldSsid), "rotated", h.refreshTTL).Result()
+		if err != nil {
 			return err
+		}
+		if !ok {
+			return errors.New("session 已经无效或已被刷新")
 		}
 	}
 	return h.SetLoginToken(ctx, uid)

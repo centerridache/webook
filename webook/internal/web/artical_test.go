@@ -106,3 +106,40 @@ func TestArticleHandler_Publish(t *testing.T) {
 		})
 	}
 }
+
+func TestArticleHandler_List_ClampsPagination(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	testCases := []struct {
+		name       string
+		body       string
+		wantOffset int
+		wantLimit  int
+	}{
+		{name: "负偏移和0条数归默认", body: `{"offset":-10,"limit":0}`, wantOffset: 0, wantLimit: 20},
+		{name: "超大limit截断到100", body: `{"offset":5,"limit":9999}`, wantOffset: 5, wantLimit: 100},
+		{name: "正常分页原样透传", body: `{"offset":10,"limit":30}`, wantOffset: 10, wantLimit: 30},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			svc := service.NewMockArticleService(ctrl)
+			svc.EXPECT().List(gomock.Any(), int64(1), tc.wantOffset, tc.wantLimit).
+				Return([]domain.Article{}, nil)
+
+			server := gin.New()
+			server.Use(func(ctx *gin.Context) {
+				ctx.Set("users", ijwt.UserClaims{Id: 1})
+			})
+			h := NewArticleHandler(svc, nil, &logger.NopLogger{}, nil, nil, nil)
+			h.RegisterRoutes(server)
+
+			req := httptest.NewRequest(http.MethodPost, "/articles/list", bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			resp := httptest.NewRecorder()
+			server.ServeHTTP(resp, req)
+			assert.Equal(t, http.StatusOK, resp.Code)
+		})
+	}
+}

@@ -35,8 +35,18 @@ func NewGrpcServer(svc service.CommentService) *CommentServiceServer {
 	}
 }
 
+func clampCommentLimit(limit int64) int64 {
+	if limit <= 0 {
+		return 20
+	}
+	if limit > 200 {
+		return 200
+	}
+	return limit
+}
+
 func (c *CommentServiceServer) GetMoreReplies(ctx context.Context, req *commentv1.GetMoreRepliesRequest) (*commentv1.GetMoreRepliesResponse, error) {
-	cs, err := c.svc.GetMoreReplies(ctx, req.Rid, req.MaxId, req.Limit)
+	cs, err := c.svc.GetMoreReplies(ctx, req.GetRid(), req.GetMaxId(), clampCommentLimit(req.GetLimit()))
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +56,7 @@ func (c *CommentServiceServer) GetMoreReplies(ctx context.Context, req *commentv
 }
 
 func (c *CommentServiceServer) GetCommentList(ctx context.Context, request *commentv1.CommentListRequest) (*commentv1.CommentListResponse, error) {
-	minID := request.MinId
+	minID := request.GetMinId()
 	// 第一次查询，这边我们认为用户没有传
 	if minID <= 0 {
 		// 从当前最新的评论开始取
@@ -57,7 +67,7 @@ func (c *CommentServiceServer) GetCommentList(ctx context.Context, request *comm
 			request.GetBiz(),
 			request.GetBizid(),
 			minID,
-			request.GetLimit())
+			clampCommentLimit(request.GetLimit()))
 	if err != nil {
 		return nil, err
 	}
@@ -104,6 +114,9 @@ func incomingOperatorUID(ctx context.Context) (int64, error) {
 }
 
 func (c *CommentServiceServer) CreateComment(ctx context.Context, request *commentv1.CreateCommentRequest) (*commentv1.CreateCommentResponse, error) {
+	if request.GetComment() == nil {
+		return nil, status.Error(codes.InvalidArgument, "comment is required")
+	}
 	err := c.svc.CreateComment(ctx, convertToDomain(request.GetComment()))
 	return &commentv1.CreateCommentResponse{}, err
 }
@@ -197,6 +210,9 @@ func domainChildToRPC(d domain.Comment, topMap map[int64]*commentv1.Comment) *co
 }
 
 func convertToDomain(comment *commentv1.Comment) domain.Comment {
+	if comment == nil {
+		return domain.Comment{}
+	}
 	domainComment := domain.Comment{
 		Id:      comment.Id,
 		Biz:     comment.Biz,

@@ -26,7 +26,7 @@ func InitDb(l logger.LoggerV1) *gorm.DB {
 	}
 	err := viper.UnmarshalKey("db", &cfg)
 	if err != nil {
-		panic(fmt.Errorf("初始化配置失败 %v1, 原因 %w", cfg, err))
+		panic(fmt.Errorf("初始化数据库配置失败，原因 %w", err))
 	}
 	db, err := gorm.Open(mysql.Open(cfg.DSN), &gorm.Config{
 		Logger: glogger.New(gormLoggerFunc(l.Debug), glogger.Config{
@@ -41,8 +41,15 @@ func InitDb(l logger.LoggerV1) *gorm.DB {
 		}),
 	})
 	if err != nil {
-		panic(err)
+		panic(fmt.Errorf("连接数据库失败: %w", err))
 	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		panic(fmt.Errorf("获取数据库连接池失败: %w", err))
+	}
+	sqlDB.SetMaxOpenConns(50)
+	sqlDB.SetMaxIdleConns(10)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	err = db.Use(prometheus.New(prometheus.Config{
 		DBName:          "webook",
 		RefreshInterval: 15,
@@ -125,7 +132,18 @@ func newCallbacks() *Callbacks {
 }
 
 func (c *Callbacks) registerAll(db *gorm.DB) {
-	err := db.Callback().Create().Before("*").
+	err := db.Callback().Query().Before("*").
+		Register("prometheus_query_before", c.before())
+	if err != nil {
+		panic(err)
+	}
+	err = db.Callback().Query().After("*").
+		Register("prometheus_query_after", c.after("query"))
+	if err != nil {
+		panic(err)
+	}
+
+	err = db.Callback().Create().Before("*").
 		Register("prometheus_create_before", c.before())
 	if err != nil {
 		panic(err)

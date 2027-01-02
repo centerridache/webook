@@ -43,23 +43,27 @@ func (b *BatchHandler[T]) ConsumeClaim(session sarama.ConsumerGroupSession, clai
 		msgs := make([]*sarama.ConsumerMessage, 0, batchSize)
 		ts := make([]T, 0, batchSize)
 		done := false
+		closed := false
 		for i := 0; i < batchSize && !done; i++ {
 			select {
 			case <-ctx.Done():
 				done = true
 			case msg, ok := <-msgsCh:
 				if !ok {
-					cancel()
-					// 消费者被关闭了
-					return nil
+					// 消费者被关闭了，先退出收集循环并刷完已缓冲的消息
+					closed = true
+					done = true
+					break
 				}
 				var t T
 				err := json.Unmarshal(msg.Value, &t)
 				if err != nil {
-					b.l.Error("反序列化消息失败", logger.Error(err),
-						logger.String("topic", msg.Topic),
-						logger.Int32("partition", msg.Partition),
-						logger.Int64("offset", msg.Offset))
+					if b.l != nil {
+						b.l.Error("反序列化消息失败", logger.Error(err),
+							logger.String("topic", msg.Topic),
+							logger.Int32("partition", msg.Partition),
+							logger.Int64("offset", msg.Offset))
+					}
 					continue
 				}
 				msgs = append(msgs, msg)
@@ -67,15 +71,21 @@ func (b *BatchHandler[T]) ConsumeClaim(session sarama.ConsumerGroupSession, clai
 			}
 		}
 		cancel()
-		err := b.fn(msgs, ts)
-		if err != nil {
-			b.l.Error("调用业务批量接口处理消息失败",
-				logger.Error(err))
-			// 记录整个批次的错误
+		if len(msgs) > 0 {
+			err := b.fn(msgs, ts)
+			if err != nil {
+				if b.l != nil {
+					b.l.Error("调用业务批量接口处理消息失败",
+						logger.Error(err))
+				}
+			} else {
+				for _, msg := range msgs {
+					session.MarkMessage(msg, "")
+				}
+			}
 		}
-		for _, msg := range msgs {
-			session.MarkMessage(msg, "")
+		if closed {
+			return nil
 		}
-
 	}
 }

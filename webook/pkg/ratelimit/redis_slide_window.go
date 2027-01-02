@@ -3,8 +3,10 @@ package ratelimit
 import (
 	"context"
 	_ "embed"
+	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -31,7 +33,8 @@ func NewRedisSlideWindowLimiter(cmd redis.Cmdable, interval time.Duration, rate 
 }
 
 func (r RedisSlideWindowLimiter) Limit(ctx context.Context, key string) (bool, error) {
+	now := time.Now().UnixMilli()
+	member := fmt.Sprintf("%d:%s", now, uuid.NewString())
 	return r.cmd.Eval(ctx, luaSlideWindow, []string{key},
-		r.interval.Milliseconds(), r.rate, time.Now().UnixMilli()).Bool()
-
+		r.interval.Milliseconds(), r.rate, now, member).Bool()
 }

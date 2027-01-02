@@ -3,11 +3,14 @@
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	feedv1 "github.com/webook-project/webook/webook/api/proto/gen/feed/v1"
 	"github.com/webook-project/webook/webook/feed/domain"
 	"github.com/webook-project/webook/webook/feed/service"
 	"google.golang.org/grpc"
-	"time"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type FeedEventGrpcSvc struct {
@@ -25,13 +28,27 @@ func (f *FeedEventGrpcSvc) Register(server grpc.ServiceRegistrar) {
 	feedv1.RegisterFeedSvcServer(server, f)
 }
 
+func clampFeedLimit(limit int64) int64 {
+	if limit <= 0 {
+		return 20
+	}
+	if limit > 200 {
+		return 200
+	}
+	return limit
+}
+
 func (f *FeedEventGrpcSvc) CreateFeedEvent(ctx context.Context, request *feedv1.CreateFeedEventRequest) (*feedv1.CreateFeedEventResponse, error) {
+	if request.GetFeedEvent() == nil {
+		return nil, status.Error(codes.InvalidArgument, "feed event is required")
+	}
 	err := f.svc.CreateFeedEvent(ctx, f.convertToDomain(request.GetFeedEvent()))
 	return &feedv1.CreateFeedEventResponse{}, err
 }
 
 func (f *FeedEventGrpcSvc) FindFeedEvents(ctx context.Context, request *feedv1.FindFeedEventsRequest) (*feedv1.FindFeedEventsResponse, error) {
-	eventList, err := f.svc.GetFeedEventList(ctx, request.GetUid(), request.Timestamp, request.Limit)
+	limit := clampFeedLimit(request.GetLimit())
+	eventList, err := f.svc.GetFeedEventList(ctx, request.GetUid(), request.GetTimestamp(), limit)
 	if err != nil {
 		return &feedv1.FindFeedEventsResponse{}, err
 	}
@@ -45,6 +62,9 @@ func (f *FeedEventGrpcSvc) FindFeedEvents(ctx context.Context, request *feedv1.F
 }
 
 func (f *FeedEventGrpcSvc) convertToDomain(event *feedv1.FeedEvent) domain.FeedEvent {
+	if event == nil {
+		return domain.FeedEvent{}
+	}
 	ext := map[string]string{}
 	_ = json.Unmarshal([]byte(event.Content), &ext)
 	return domain.FeedEvent{

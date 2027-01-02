@@ -2,8 +2,9 @@
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
-	"math/rand"
+	"math/big"
 
 	"github.com/webook-project/webook/webook/internal/repository"
 	"github.com/webook-project/webook/webook/internal/service/email/aliyundm"
@@ -101,11 +102,13 @@ func (svc *CodeServiceStruct) Verify(ctx context.Context,
 }
 
 func (svc *CodeServiceStruct) generateCode() string {
-	// 生成验证码,六位数字，从0到999999
-	num := rand.Intn(1000000)
-	// 不足5位，补0
-	return fmt.Sprintf("%06d", num)
-
+	// 生成验证码,六位数字，从0到999999（使用加密安全随机源）
+	num, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		panic(fmt.Errorf("failed to generate secure code: %w", err))
+	}
+	// 不足6位，补0
+	return fmt.Sprintf("%06d", num.Int64())
 }
 
 func (svc *CodeServiceStruct) SendRegistrationCode(ctx context.Context, account string, isEmail bool) error {

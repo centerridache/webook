@@ -66,7 +66,6 @@ func NewUserHandler(svc service.UserService,
 
 func (u *UserHandler) RegisterRoutesV1(ug *gin.RouterGroup) {
 	ug.GET("/profile", u.Profile)
-	ug.POST("/signup", u.SignUp)
 	ug.POST("/login", u.Login)
 	ug.POST("/edit", u.Edit)
 }
@@ -74,7 +73,6 @@ func (u *UserHandler) RegisterRoutesV1(ug *gin.RouterGroup) {
 func (u *UserHandler) RegisterRoutes(server *gin.Engine) {
 	ug := server.Group("/users")
 	ug.GET("/profile", u.ProfileJWT)
-	ug.POST("/signup", u.SignUp)
 	//ug.POST("/login", u.Login)
 	ug.POST("/login", u.LoginJWT)
 	ug.POST("/logout", u.LogoutJWT)
@@ -110,6 +108,19 @@ func (u *UserHandler) detectSignupMode(account string) (isEmail bool, ok bool) {
 	return false, false
 }
 
+// normalizeAccount 清理账号空白；若为合法邮箱则统一小写。
+func (u *UserHandler) normalizeAccount(account string) (normalized string, isEmail bool, ok bool) {
+	account = strings.TrimSpace(account)
+	isEmail, ok = u.detectSignupMode(account)
+	if !ok {
+		return account, false, false
+	}
+	if isEmail {
+		account = strings.ToLower(account)
+	}
+	return account, isEmail, true
+}
+
 func (u *UserHandler) SendRegisterCode(ctx *gin.Context) {
 	type Req struct {
 		Account string `json:"account"`
@@ -118,17 +129,18 @@ func (u *UserHandler) SendRegisterCode(ctx *gin.Context) {
 	if err := ctx.Bind(&req); err != nil {
 		return
 	}
-	isEmail, ok := u.detectSignupMode(req.Account)
+	var isEmail, ok bool
+	req.Account, isEmail, ok = u.normalizeAccount(req.Account)
 	if !ok {
 		ctx.JSON(http.StatusOK, Result{Code: 4, Msg: "请输入有效邮箱或手机号"})
 		return
 	}
 	err := u.codeSvc.SendRegistrationCode(ctx, req.Account, isEmail)
-	switch err {
-	case nil:
+	switch {
+	case err == nil:
 		ctx.JSON(http.StatusOK, Result{Msg: "发送成功"})
-	case service.ErrCodeSendTooMany:
-		ctx.JSON(http.StatusOK, Result{Msg: "发送太频繁，请稍后再试"})
+	case errors.Is(err, service.ErrCodeSendTooMany):
+		ctx.JSON(http.StatusOK, Result{Code: 4, Msg: "发送太频繁，请稍后再试"})
 	default:
 		zap.L().Error("注册验证码发送失败", zap.Error(err))
 		ctx.JSON(http.StatusOK, Result{Code: 5, Msg: "系统错误"})
@@ -144,7 +156,9 @@ func (u *UserHandler) VerifyRegisterCode(ctx *gin.Context) {
 	if err := ctx.Bind(&req); err != nil {
 		return
 	}
-	isEmail, ok := u.detectSignupMode(req.Account)
+	var isEmail, ok bool
+	req.Account, isEmail, ok = u.normalizeAccount(req.Account)
+	req.Code = strings.TrimSpace(req.Code)
 	if !ok {
 		ctx.JSON(http.StatusOK, Result{Code: 4, Msg: "请输入有效邮箱或手机号"})
 		return
@@ -189,7 +203,8 @@ func (u *UserHandler) CompleteRegister(ctx *gin.Context) {
 	if err := ctx.Bind(&req); err != nil {
 		return
 	}
-	isEmail, ok := u.detectSignupMode(req.Account)
+	var isEmail, ok bool
+	req.Account, isEmail, ok = u.normalizeAccount(req.Account)
 	if !ok {
 		ctx.JSON(http.StatusOK, Result{Code: 4, Msg: "请输入有效邮箱或手机号"})
 		return
@@ -299,9 +314,18 @@ func (u *UserHandler) LoginSMS(ctx *gin.Context) {
 		return
 	}
 
+	req.Phone = strings.TrimSpace(req.Phone)
+	req.Code = strings.TrimSpace(req.Code)
 	// 这边，可以加上各种校验
 	ok, err := u.codeSvc.Verify(ctx, biz, req.Phone, req.Code)
 	if err != nil {
+		if errors.Is(err, service.ErrCodeVerifyTooManyTimes) {
+			ctx.JSON(http.StatusOK, Result{
+				Code: 4,
+				Msg:  "验证过于频繁，请稍后再试",
+			})
+			return
+		}
 		ctx.JSON(http.StatusOK, Result{
 			Code: 5,
 			Msg:  "系统错误",
@@ -350,7 +374,7 @@ func (u *UserHandler) SendLoginEmailCode(ctx *gin.Context) {
 	if err := ctx.Bind(&req); err != nil {
 		return
 	}
-	req.Email = strings.TrimSpace(req.Email)
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	if req.Email == "" {
 		ctx.JSON(http.StatusOK, Result{Code: 4, Msg: "请输入邮箱"})
 		return
@@ -370,10 +394,10 @@ func (u *UserHandler) SendLoginEmailCode(ctx *gin.Context) {
 		ctx.JSON(http.StatusOK, Result{Code: 5, Msg: "系统错误"})
 		return
 	}
-	switch err := u.codeSvc.SendLoginEmailCode(ctx.Request.Context(), req.Email); err {
-	case nil:
+	switch err := u.codeSvc.SendLoginEmailCode(ctx.Request.Context(), req.Email); {
+	case err == nil:
 		ctx.JSON(http.StatusOK, Result{Msg: "发送成功"})
-	case service.ErrCodeSendTooMany:
+	case errors.Is(err, service.ErrCodeSendTooMany):
 		ctx.JSON(http.StatusOK, Result{Code: 4, Msg: "发送太频繁，请稍后再试"})
 	default:
 		zap.L().Error("发送邮箱登录验证码失败", zap.Error(err))
@@ -390,7 +414,7 @@ func (u *UserHandler) LoginEmail(ctx *gin.Context) {
 	if err := ctx.Bind(&req); err != nil {
 		return
 	}
-	req.Email = strings.TrimSpace(req.Email)
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 	req.Code = strings.TrimSpace(req.Code)
 	if req.Email == "" || req.Code == "" {
 		ctx.JSON(http.StatusOK, Result{Code: 4, Msg: "请输入邮箱和验证码"})
@@ -398,6 +422,10 @@ func (u *UserHandler) LoginEmail(ctx *gin.Context) {
 	}
 	ok, err := u.codeSvc.VerifyLoginEmailCode(ctx.Request.Context(), req.Email, req.Code)
 	if err != nil {
+		if errors.Is(err, service.ErrCodeVerifyTooManyTimes) {
+			ctx.JSON(http.StatusOK, Result{Code: 4, Msg: "验证过于频繁，请稍后再试"})
+			return
+		}
 		zap.L().Error("校验邮箱登录验证码失败", zap.Error(err))
 		ctx.JSON(http.StatusOK, Result{Code: 5, Msg: "系统错误"})
 		return
@@ -426,22 +454,22 @@ func (u *UserHandler) SendLoginSMSCode(ctx *gin.Context) {
 	if err := ctx.Bind(&req); err != nil {
 		return
 	}
-	// 是不是一个合法的手机号码
-	// 考虑正则表达式
-	if req.Phone == "" {
+	req.Phone = strings.TrimSpace(req.Phone)
+	okPhone, matchErr := phoneSignupPattern.MatchString(req.Phone)
+	if matchErr != nil || !okPhone {
 		ctx.JSON(http.StatusOK, Result{
 			Code: 4,
-			Msg:  "输入有误",
+			Msg:  "请输入有效手机号",
 		})
 		return
 	}
 	err := u.codeSvc.Send(ctx, biz, req.Phone)
-	switch err {
-	case nil:
+	switch {
+	case err == nil:
 		ctx.JSON(http.StatusOK, Result{
 			Msg: "发送成功",
 		})
-	case service.ErrCodeSendTooMany:
+	case errors.Is(err, service.ErrCodeSendTooMany):
 		zap.L().Warn("短信发送太频繁",
 			zap.Error(err))
 		ctx.JSON(http.StatusOK, Result{

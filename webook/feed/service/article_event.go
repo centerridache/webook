@@ -32,6 +32,7 @@ func NewArticleEventHandler(repo repository.FeedEventRepo, client followv1.Follo
 }
 
 func (a *ArticleEventHandler) FindFeedEvents(ctx context.Context, uid, timestamp, limit int64) ([]domain.FeedEvent, error) {
+	limit = clampLimit(limit)
 	var (
 		eg errgroup.Group
 		mu sync.Mutex

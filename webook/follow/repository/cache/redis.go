@@ -4,15 +4,25 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
-	"github.com/webook-project/webook/webook/follow/domain"
 	"github.com/redis/go-redis/v9"
+	"github.com/webook-project/webook/webook/follow/domain"
 )
 
 var ErrKeyNotExist = redis.Nil
 
+const luaIncrStaticsFieldIfPresent = `
+if redis.call("EXISTS", KEYS[1]) == 1 then
+	redis.call("HINCRBY", KEYS[1], ARGV[1], tonumber(ARGV[2]))
+	return 1
+end
+return 0
+`
+
 type RedisFollowCache struct {
-	client redis.Cmdable
+	client     redis.Cmdable
+	expiration time.Duration
 }
 
 const (
@@ -30,24 +40,14 @@ func (r *RedisFollowCache) CancelFollow(ctx context.Context, follower, followee 
 	return r.updateStaticsInfo(ctx, follower, followee, -1)
 }
 
-// 我现在要更新数量了
-// 这个地方必要根本没有必要非得保持一起成功或者一起失败
+// updateStaticsInfo 仅在统计哈希 key 已存在时执行 HINCRBY，避免冷缓存被写入残缺 hash。
 func (r *RedisFollowCache) updateStaticsInfo(ctx context.Context, follower, followee int64, delta int64) error {
-	tx := r.client.TxPipeline()
-	// 理论上你应该要做到一起成功或者一起失败，
-	// 用 lua 脚本可以
-	// 首先更新 follower 的 followee 数量
-	// 我往这个 tx 里面增加了两个指令，Tx 只是记录了，还没发过去 redis 服务端
-	tx.HIncrBy(ctx, r.staticsKey(follower), fieldFolloweeCnt, delta)
-	// 其次你就要更新 followee 的 follower 的数量
-	tx.HIncrBy(ctx, r.staticsKey(followee), fieldFollowerCnt, delta)
-
-	// Exec 的时候，会把两条命令发过去 redis server 上，并且这两条命令会一起执行
-	// 中间不会有别的命令执行
-	// 问题来了，有没有可能，执行了第一条命令成功，但是没有执行第二条？
-	// Redis 的事务，不具备 ACID 的特性
-	_, err := tx.Exec(ctx)
-	return err
+	if err := r.client.Eval(ctx, luaIncrStaticsFieldIfPresent,
+		[]string{r.staticsKey(follower)}, fieldFolloweeCnt, delta).Err(); err != nil {
+		return err
+	}
+	return r.client.Eval(ctx, luaIncrStaticsFieldIfPresent,
+		[]string{r.staticsKey(followee)}, fieldFollowerCnt, delta).Err()
 }
 
 func (r *RedisFollowCache) StaticsInfo(ctx context.Context, uid int64) (domain.FollowStatics, error) {
@@ -70,7 +70,10 @@ func (r *RedisFollowCache) StaticsInfo(ctx context.Context, uid int64) (domain.F
 
 func (r *RedisFollowCache) SetStaticsInfo(ctx context.Context, uid int64, statics domain.FollowStatics) error {
 	key := r.staticsKey(uid)
-	return r.client.HMSet(ctx, key, fieldFolloweeCnt, statics.Followees, fieldFollowerCnt, statics.Followers).Err()
+	if err := r.client.HMSet(ctx, key, fieldFolloweeCnt, statics.Followees, fieldFollowerCnt, statics.Followers).Err(); err != nil {
+		return err
+	}
+	return r.client.Expire(ctx, key, r.expiration).Err()
 }
 
 func (r *RedisFollowCache) staticsKey(uid int64) string {
@@ -79,6 +82,7 @@ func (r *RedisFollowCache) staticsKey(uid int64) string {
 
 func NewRedisFollowCache(client redis.Cmdable) FollowCache {
 	return &RedisFollowCache{
-		client: client,
+		client:     client,
+		expiration: 24 * time.Hour,
 	}
 }

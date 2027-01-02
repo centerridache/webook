@@ -102,7 +102,18 @@ func (f *feedService) CreateFeedEvent(ctx context.Context, feed domain.FeedEvent
 //	return events[:min[int](len(events), int(limit))], nil
 //}
 
+func clampLimit(limit int64) int64 {
+	if limit <= 0 {
+		return 20
+	}
+	if limit > 200 {
+		return 200
+	}
+	return limit
+}
+
 func (f *feedService) GetFeedEventList(ctx context.Context, uid int64, timestamp, limit int64) ([]domain.FeedEvent, error) {
+	limit = clampLimit(limit)
 	// 万一，我有一部分业务有自己的查询逻辑；我另外一些业务没有特殊的查询逻辑
 	// 怎么写代码？
 	// 要注意尽可能减少数据库查询次数，和 follow client 的调用次数

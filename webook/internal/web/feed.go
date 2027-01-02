@@ -205,12 +205,12 @@ func (h *FeedHandler) List(ctx *gin.Context, req FeedListReq, uc ijwt.UserClaims
 		}
 	}
 
-	// 批量补齐文章标题与摘要（已撤回/未发布的文章在关注流中自动隐藏）
+	// 批量补齐已发布文章标题与摘要（读取线上发布表，确保未发布草稿/已撤回文章不会泄漏）
 	artMap := make(map[int64]domain.Article, len(aidSet))
 	validAids := make([]int64, 0, len(aidSet))
 	if h.artSvc != nil {
 		for aid := range aidSet {
-			if art, aErr := h.artSvc.GetById(reqCtx, aid); aErr == nil && art.Id > 0 {
+			if art, aErr := h.artSvc.GetPublishedById(rpcCtx, aid, 0); aErr == nil && art.Id > 0 && art.Status == domain.ArticleStatusPublished {
 				artMap[aid] = art
 				validAids = append(validAids, aid)
 			}
@@ -253,9 +253,9 @@ func (h *FeedHandler) List(ctx *gin.Context, req FeedListReq, uc ijwt.UserClaims
 
 		if pe.articleID > 0 {
 			art, ok := artMap[pe.articleID]
-			if pe.raw.GetType() == "article_event" {
-				// 若文章已被作者撤回（非 Published 状态），不在读者关注流里露出
-				if !ok || art.Status != domain.ArticleStatusPublished {
+			if !ok || art.Status != domain.ArticleStatusPublished {
+				// 已撤回或未发布的文章在动态流中一律隐藏，避免泄漏草稿/下架内容
+				if pe.raw.GetType() == "article_event" || h.artSvc != nil {
 					continue
 				}
 			}

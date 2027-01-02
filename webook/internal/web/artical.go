@@ -224,7 +224,9 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq) (ginx.Result, 
 		spanCtx, span := articleTracer.Start(egCtx, "recommend.recall.follow",
 			trace.WithAttributes(attribute.Int64("uid", viewerID)))
 		defer span.End()
-		resp, err := h.followSvc.GetFollowee(spanCtx, &followv1.GetFolloweeRequest{
+		fCtx, cancel := context.WithTimeout(spanCtx, 2*time.Second)
+		defer cancel()
+		resp, err := h.followSvc.GetFollowee(fCtx, &followv1.GetFolloweeRequest{
 			Follower: viewerID,
 			Offset:   0,
 			Limit:    500,
@@ -281,10 +283,12 @@ func (h *ArticleHandler) Recommend(ctx *gin.Context, req ListReq) (ginx.Result, 
 	if h.intrSvc != nil {
 		intrCtx, intrSpan := articleTracer.Start(reqCtx, "recommend.intr.GetByIds",
 			trace.WithAttributes(attribute.Int("ids", len(ids))))
-		intrResp, iErr := h.intrSvc.GetByIds(intrCtx, &intrv1.GetByIdsRequest{
+		rpcCtx, cancel := context.WithTimeout(intrCtx, 2*time.Second)
+		intrResp, iErr := h.intrSvc.GetByIds(rpcCtx, &intrv1.GetByIdsRequest{
 			Biz: h.biz,
 			Ids: ids,
 		})
+		cancel()
 		if iErr != nil {
 			intrSpan.RecordError(iErr)
 			intrSpan.SetStatus(codes.Error, iErr.Error())
@@ -644,10 +648,12 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
 
 	var followed bool
 	if viewerID > 0 && a.followSvc != nil && art.Author.Id > 0 && art.Author.Id != viewerID {
-		resp, ferr := a.followSvc.FollowInfo(reqCtx, &followv1.FollowInfoRequest{
+		fCtx, fCancel := context.WithTimeout(reqCtx, 2*time.Second)
+		resp, ferr := a.followSvc.FollowInfo(fCtx, &followv1.FollowInfoRequest{
 			Follower: viewerID,
 			Followee: art.Author.Id,
 		})
+		fCancel()
 		switch {
 		case ferr == nil:
 			fr := resp.GetFollowRelation()
@@ -659,11 +665,13 @@ func (a *ArticleHandler) PubDetail(ctx *gin.Context) {
 				logger.Error(ferr),
 				logger.Int64("viewer_uid", viewerID),
 				logger.Int64("author_uid", art.Author.Id))
-			fallback, gerr := a.followSvc.GetFollowee(reqCtx, &followv1.GetFolloweeRequest{
+			fbCtx, fbCancel := context.WithTimeout(reqCtx, 2*time.Second)
+			fallback, gerr := a.followSvc.GetFollowee(fbCtx, &followv1.GetFolloweeRequest{
 				Follower: viewerID,
 				Offset:   0,
 				Limit:    1000,
 			})
+			fbCancel()
 			if gerr == nil {
 				for _, rel := range fallback.GetFollowRelations() {
 					if rel.GetFollowee() == art.Author.Id {
@@ -897,7 +905,17 @@ func (h *ArticleHandler) Edit(ctx *gin.Context) {
 }
 
 func (h *ArticleHandler) List(ctx *gin.Context, req ListReq, uc ijwt.UserClaims) (ginx.Result, error) {
-	res, err := h.svc.List(ctx, uc.Id, req.Offset, req.Limit)
+	offset := req.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
+	res, err := h.svc.List(ctx, uc.Id, offset, limit)
 	if err != nil {
 		return ginx.Result{
 			Code: 5,

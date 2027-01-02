@@ -39,7 +39,7 @@ func (s *TableStoreDAOTestSuite) TearDownSuite() {
 
 func (s *TableStoreDAOTestSuite) TestAdd() {
 	now := time.Now().UnixMilli()
-	err := s.dao.CreateFollowRelation(context.Background(), dao.FollowRelation{
+	_, err := s.dao.CreateFollowRelation(context.Background(), dao.FollowRelation{
 		Followee: 12,
 		Follower: 13,
 		Status:   dao.FollowRelationStatusActive,
@@ -51,7 +51,7 @@ func (s *TableStoreDAOTestSuite) TestAdd() {
 
 func (s *TableStoreDAOTestSuite) TestCntFollowee() {
 	now := time.Now().UnixMilli()
-	err := s.dao.CreateFollowRelation(context.Background(), dao.FollowRelation{
+	_, err := s.dao.CreateFollowRelation(context.Background(), dao.FollowRelation{
 		Followee: 22,
 		Follower: 23,
 		Status:   dao.FollowRelationStatusActive,

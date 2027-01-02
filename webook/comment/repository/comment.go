@@ -91,15 +91,14 @@ func (c *CachedCommentRepo) FindByBiz(ctx context.Context, biz string,
 	if err != nil {
 		return nil, err
 	}
-	res := make([]domain.Comment, 0, len(daoComments))
+	res := make([]domain.Comment, len(daoComments))
 	// 拿到前三条子评论
 	// 按照 pid 来分组，取组内三条（这三条是按照 ID 降序排序）
 	// SELECT * FROM `comments` WHERE pid IN $ids GROUP BY pid ORDER BY id DESC LIMIT 3;
 	var eg errgroup.Group
-	for _, dc := range daoComments {
-		dc := dc
-		current := c.toDomain(dc)
-		res = append(res, current)
+	for idx, dc := range daoComments {
+		idx, dc := idx, dc
+		res[idx] = c.toDomain(dc)
 		// 降级不需要去查询子评论
 		if ctx.Value("downgrade") == "true" {
 			// 尤其要关注数据库的读压力
@@ -112,14 +111,15 @@ func (c *CachedCommentRepo) FindByBiz(ctx context.Context, biz string,
 			if err != nil {
 				return err
 			}
-			current.Children = make([]domain.Comment, 0, len(subCs))
+			children := make([]domain.Comment, 0, len(subCs))
 			for _, sc := range subCs {
 				child := c.toDomain(sc)
 				if child.ParentComment != nil && child.ParentComment.Id == dc.ID {
 					child.ParentComment.Commentator.ID = dc.Uid
 				}
-				current.Children = append(current.Children, child)
+				children = append(children, child)
 			}
+			res[idx].Children = children
 			return nil
 		})
 	}

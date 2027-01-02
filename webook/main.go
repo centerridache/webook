@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
+	"github.com/webook-project/webook/webook/internal/web"
 	"github.com/webook-project/webook/webook/ioc"
 	"go.uber.org/zap"
 )
@@ -96,13 +97,15 @@ func initViper() {
 	cfile := pflag.String("config", "config/dev.yaml", "配置文件路径")
 	pflag.Parse()
 	viper.SetConfigFile(*cfile)
-	viper.WatchConfig()
-	viper.OnConfigChange(func(e fsnotify.Event) {
-		zap.L().Info("config file changed", zap.String("file", e.Name), zap.String("op", e.Op.String()))
-	})
 	if err := viper.ReadInConfig(); err != nil {
 		panic(err)
 	}
+	web.ReloadModerationConfig()
+	viper.WatchConfig()
+	viper.OnConfigChange(func(e fsnotify.Event) {
+		web.ReloadModerationConfig()
+		zap.L().Info("config file changed", zap.String("file", e.Name), zap.String("op", e.Op.String()))
+	})
 }
 
 func initPrometheus() *http.Server {

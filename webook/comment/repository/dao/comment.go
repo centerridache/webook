@@ -78,6 +78,7 @@ func (c *GORMCommentDAO) FindByBiz(ctx context.Context, biz string,
 	err := c.db.WithContext(ctx).
 		// 我只要顶级评论
 		Where("biz = ? AND biz_id = ? AND id < ? AND p_id IS NULL", biz, bizID, minID).
+		Order("id DESC").
 		Limit(int(limit)).
 		Find(&res).Error
 	return res, err
@@ -141,7 +142,7 @@ type Comment struct {
 	// 这个代表的是你评论的对象是什么？
 	// 比如说代表某个帖子，代表某个视频，代表某个图片
 	Biz   string `gorm:"index:biz_type_id"`
-	BizID int64  `gorm:"index:biz_type_if"`
+	BizID int64  `gorm:"index:biz_type_id"`
 
 	// 用 NULL 来表达没有父亲
 	// 你可以考虑用 -1 来代表没有父亲

@@ -74,7 +74,7 @@ func (t *TableStoreFollowRelationDao) FollowRelationList(ctx context.Context, fo
 	return followRelations, nil
 }
 
-func (t *TableStoreFollowRelationDao) UpdateStatus(ctx context.Context, followee int64, follower int64, status uint8) error {
+func (t *TableStoreFollowRelationDao) UpdateStatus(ctx context.Context, followee int64, follower int64, status uint8) (bool, error) {
 	cond := tablestore.NewCompositeColumnCondition(tablestore.LO_AND)
 	// 更新条件，对标 WHERE 语句
 	// 多个 Filter 是 AND 条件连在一起
@@ -90,7 +90,7 @@ func (t *TableStoreFollowRelationDao) UpdateStatus(ctx context.Context, followee
 	_, err := t.client.UpdateRow(&tablestore.UpdateRowRequest{
 		UpdateRowChange: req,
 	})
-	return err
+	return err == nil, err
 }
 
 func (t *TableStoreFollowRelationDao) CntFollower(ctx context.Context, uid int64) (int64, error) {
@@ -125,7 +125,7 @@ func (t *TableStoreFollowRelationDao) CntFollowee(ctx context.Context, uid int64
 	return 0, ErrFollowerNotFound
 }
 
-func (t *TableStoreFollowRelationDao) CreateFollowRelation(ctx context.Context, c FollowRelation) error {
+func (t *TableStoreFollowRelationDao) CreateFollowRelation(ctx context.Context, c FollowRelation) (bool, error) {
 	now := time.Now().UnixMilli()
 	// UpdateRowRequest + RowExistenceExpectation_IGNORE
 	// 可以实现一个 insert or update 的语义
@@ -147,7 +147,7 @@ func (t *TableStoreFollowRelationDao) CreateFollowRelation(ctx context.Context, 
 	change.PutColumn("utime", now)
 	req.UpdateRowChange = change
 	_, err := t.client.UpdateRow(req)
-	return err
+	return err == nil, err
 }
 
 func (t *TableStoreFollowRelationDao) FollowRelationDetail(ctx context.Context, follower, followee int64) (FollowRelation, error) {

@@ -75,7 +75,7 @@ func (d *DoubleWriteDAO) UpdatePattern(pattern string) {
 	d.pattern.Store(pattern)
 }
 
-func (d *DoubleWriteDAO) InsertLikeInfo(ctx context.Context, biz string, bizId, uid int64) error {
+func (d *DoubleWriteDAO) InsertLikeInfo(ctx context.Context, biz string, bizId, uid int64) (bool, error) {
 	//TODO implement me
 	panic("implement me")
 }
@@ -85,7 +85,7 @@ func (d *DoubleWriteDAO) GetLikeInfo(ctx context.Context, biz string, bizId, uid
 	panic("implement me")
 }
 
-func (d *DoubleWriteDAO) DeleteLikeInfo(ctx context.Context, biz string, bizId, uid int64) error {
+func (d *DoubleWriteDAO) DeleteLikeInfo(ctx context.Context, biz string, bizId, uid int64) (bool, error) {
 	//TODO implement me
 	panic("implement me")
 }
@@ -96,6 +96,11 @@ func (d *DoubleWriteDAO) Get(ctx context.Context, biz string, bizId int64) (Inte
 }
 
 func (d *DoubleWriteDAO) InsertCollectionBiz(ctx context.Context, cb UserCollectionBiz) error {
+	//TODO implement me
+	panic("implement me")
+}
+
+func (d *DoubleWriteDAO) DeleteCollectionBiz(ctx context.Context, biz string, bizId, uid int64) (bool, error) {
 	//TODO implement me
 	panic("implement me")
 }

@@ -65,30 +65,41 @@ func (repo *CachedArticleRepository) GetPublishedById(ctx context.Context, id in
 		return domain.Article{}, err
 	}
 	// 组装 user ，适合单体应用
-	usr, err := repo.userRepo.FindById(ctx, art.AuthorId)
+	usr, userErr := repo.userRepo.FindById(ctx, art.AuthorId)
+	author := domain.Author{Id: art.AuthorId}
+	if userErr != nil {
+		if repo.l != nil {
+			repo.l.Warn("查询文章作者信息失败，跳过写入读者端缓存",
+				logger.Int64("aid", art.Id),
+				logger.Int64("author_id", art.AuthorId),
+				logger.Error(userErr))
+		}
+	} else {
+		author.Id = usr.Id
+		author.Name = usr.Nickname
+	}
 	res = domain.Article{
 		Id:      art.Id,
 		Title:   art.Title,
 		Status:  domain.ArticleStatus(art.Status),
 		Content: art.Content,
-		Author: domain.Author{
-			Id:   usr.Id,
-			Name: usr.Nickname,
-		},
-		Ctime: time.UnixMilli(art.Ctime),
-		Utime: time.UnixMilli(art.Utime),
+		Author:  author,
+		Ctime:   time.UnixMilli(art.Ctime),
+		Utime:   time.UnixMilli(art.Utime),
 	}
-	// 异步写缓存：脱离 HTTP 请求取消生命周期并附带独立超时
-	baseCtx := context.WithoutCancel(ctx)
-	go func() {
-		cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
-		defer cancel()
-		cacheErr := repo.cache.SetPub(cCtx, res)
-		if cacheErr != nil {
-			repo.l.Error("缓存已发表文章失败", logger.Error(cacheErr),
-				logger.Int64("aid", res.Id))
-		}
-	}()
+	// 仅在作者信息查询成功时回写缓存，避免写入 Author{Id:0, Name:""} 污染缓存
+	if userErr == nil {
+		baseCtx := context.WithoutCancel(ctx)
+		go func() {
+			cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+			defer cancel()
+			cacheErr := repo.cache.SetPub(cCtx, res)
+			if cacheErr != nil && repo.l != nil {
+				repo.l.Error("缓存已发表文章失败", logger.Error(cacheErr),
+					logger.Int64("aid", res.Id))
+			}
+		}()
+	}
 	return res, nil
 }
 
@@ -126,17 +137,21 @@ func (repo *CachedArticleRepository) List(ctx context.Context, uid int64, offset
 	data := slice.Map[article.Article, domain.Article](res, func(idx int, src article.Article) domain.Article {
 		return repo.toDomain(src)
 	})
-	// 回写缓存，脱离请求取消生命周期
-	baseCtx := context.WithoutCancel(ctx)
-	go func() {
-		cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
-		defer cancel()
-		cacheErr := repo.cache.SetFirstPage(cCtx, uid, data)
-		if cacheErr != nil {
-			repo.l.Error("回写缓存失败", logger.Error(cacheErr))
-		}
-		repo.preCache(cCtx, data)
-	}()
+	// 仅第一页且 limit <= 100 时回写第一页缓存与预加载；克隆切片避免与调用方发生并发读写竞态
+	if offset == 0 && limit <= 100 {
+		cachedCopy := make([]domain.Article, len(data))
+		copy(cachedCopy, data)
+		baseCtx := context.WithoutCancel(ctx)
+		go func() {
+			cCtx, cancel := context.WithTimeout(baseCtx, 2*time.Second)
+			defer cancel()
+			cacheErr := repo.cache.SetFirstPage(cCtx, uid, cachedCopy)
+			if cacheErr != nil && repo.l != nil {
+				repo.l.Error("回写缓存失败", logger.Error(cacheErr))
+			}
+			repo.preCache(cCtx, cachedCopy)
+		}()
+	}
 	return data, nil
 }
 
@@ -219,15 +234,18 @@ func (repo *CachedArticleRepository) Sync(ctx context.Context,
 		}
 		user, userErr := repo.userRepo.FindById(cCtx, author)
 		if userErr != nil {
-			repo.l.Error("提前设置缓存准备用户信息失败",
-				logger.Int64("uid", author), logger.Error(userErr))
+			if repo.l != nil {
+				repo.l.Error("提前设置缓存准备用户信息失败",
+					logger.Int64("uid", author), logger.Error(userErr))
+			}
+			return
 		}
 		pubArt.Author = domain.Author{
 			Id:   user.Id,
 			Name: user.Nickname,
 		}
 		cacheErr = repo.cache.SetPub(cCtx, pubArt)
-		if cacheErr != nil {
+		if cacheErr != nil && repo.l != nil {
 			repo.l.Error("提前设置缓存失败",
 				logger.Int64("author", author), logger.Error(cacheErr))
 		}

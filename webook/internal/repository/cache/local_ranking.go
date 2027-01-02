@@ -25,7 +25,9 @@ func NewRankingLocalCache() *RankingLocalCache {
 }
 
 func (r *RankingLocalCache) Set(ctx context.Context, arts []domain.Article) error {
-	r.topN.Store(arts)
+	copied := make([]domain.Article, len(arts))
+	copy(copied, arts)
+	r.topN.Store(copied)
 	ddl := time.Now().Add(r.expiration)
 	r.ddl.Store(ddl)
 	return nil

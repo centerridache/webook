@@ -14,6 +14,7 @@ type GORMFollowRelationDAO struct {
 func (g *GORMFollowRelationDAO) CntFollower(ctx context.Context, uid int64) (int64, error) {
 	var res int64
 	err := g.db.WithContext(ctx).
+		Model(&FollowRelation{}).
 		Select("count(follower)").
 		// 我这个怎么办？
 		// 考虑在 followee 上创建一个索引（followee, status)
@@ -26,6 +27,7 @@ func (g *GORMFollowRelationDAO) CntFollower(ctx context.Context, uid int64) (int
 func (g *GORMFollowRelationDAO) CntFollowee(ctx context.Context, uid int64) (int64, error) {
 	var res int64
 	err := g.db.WithContext(ctx).
+		Model(&FollowRelation{}).
 		Select("count(followee)").
 		// 我在这里，能利用到 <follower, followee> 的联合唯一索引
 		Where("follower = ? AND (status = ? OR status = ?)",
@@ -33,15 +35,16 @@ func (g *GORMFollowRelationDAO) CntFollowee(ctx context.Context, uid int64) (int
 	return res, err
 }
 
-func (g *GORMFollowRelationDAO) UpdateStatus(ctx context.Context, followee int64, follower int64, status uint8) error {
+func (g *GORMFollowRelationDAO) UpdateStatus(ctx context.Context, followee int64, follower int64, status uint8) (bool, error) {
 	now := time.Now().UnixMilli()
-	return g.db.WithContext(ctx).
+	res := g.db.WithContext(ctx).
 		Model(&FollowRelation{}).
-		Where("follower = ? AND followee = ?", follower, followee).
+		Where("follower = ? AND followee = ? AND status != ?", follower, followee, status).
 		Updates(map[string]any{
 			"status": status,
 			"utime":  now,
-		}).Error
+		})
+	return res.RowsAffected > 0, res.Error
 }
 
 func (g *GORMFollowRelationDAO) FollowerRelationList(ctx context.Context,
@@ -81,17 +84,37 @@ func (g *GORMFollowRelationDAO) FollowRelationDetail(ctx context.Context, follow
 	return res, err
 }
 
-func (g *GORMFollowRelationDAO) CreateFollowRelation(ctx context.Context, f FollowRelation) error {
+func (g *GORMFollowRelationDAO) CreateFollowRelation(ctx context.Context, f FollowRelation) (bool, error) {
 	now := time.Now().UnixMilli()
 	f.Utime = now
 	f.Ctime = now
 	f.Status = FollowRelationStatusActive
-	return g.db.WithContext(ctx).Clauses(clause.OnConflict{
-		DoUpdates: clause.Assignments(map[string]any{
-			"utime":  now,
-			"status": FollowRelationStatusActive,
-		}),
-	}).Create(&f).Error
+	var changed bool
+	err := g.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 1. 若历史存在已取消的关注记录，将其重新激活
+		res := tx.Model(&FollowRelation{}).
+			Where("follower = ? AND followee = ? AND status = ?",
+				f.Follower, f.Followee, FollowRelationStatusInactive).
+			Updates(map[string]any{
+				"utime":  now,
+				"status": FollowRelationStatusActive,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 0 {
+			changed = true
+			return nil
+		}
+		// 2. 尝试首次插入；若已存在有效关注记录则冲突忽略，避免重复关注导致计数漂移
+		res = tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&f)
+		if res.Error != nil {
+			return res.Error
+		}
+		changed = res.RowsAffected > 0
+		return nil
+	})
+	return changed, err
 }
 
 func NewGORMFollowRelationDAO(db *gorm.DB) FollowRelationDao {

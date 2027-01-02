@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"math"
 	"time"
 
@@ -85,15 +84,16 @@ func (svc *BatchRankingService) topN(ctx context.Context) ([]domain.Article, err
 		if err != nil {
 			return nil, err
 		}
-		if len(intrs.Intrs) == 0 {
-			return nil, errors.New("没有互动数据")
+		var intrMap map[int64]*intrv1.Interactive
+		if intrs != nil {
+			intrMap = intrs.Intrs
 		}
 		for _, art := range arts {
-			intr, ok := intrs.Intrs[art.Id]
-			if !ok {
-				continue
+			var likeCnt int64
+			if intr, ok := intrMap[art.Id]; ok && intr != nil {
+				likeCnt = intr.LikeCnt
 			}
-			score := svc.scoreFunc(art.Utime, intr.LikeCnt)
+			score := svc.scoreFunc(art.Utime, likeCnt)
 			if topN.Len() < svc.n {
 				_ = topN.Enqueue(Score{art: art, score: score})
 			} else {

@@ -60,12 +60,15 @@ func (d *CachedRelationRepository) GetFollowStatics(ctx context.Context, uid int
 }
 
 func (d *CachedRelationRepository) InactiveFollowRelation(ctx context.Context, follower int64, followee int64) error {
-	err := d.dao.UpdateStatus(ctx, followee, follower, dao.FollowRelationStatusInactive)
+	changed, err := d.dao.UpdateStatus(ctx, followee, follower, dao.FollowRelationStatusInactive)
 	if err != nil {
 		return err
 	}
+	if !changed {
+		return nil
+	}
 	err = d.cache.CancelFollow(ctx, follower, followee)
-	if err != nil {
+	if err != nil && d.l != nil {
 		// 缓存是可降级路径：关系已落库，不因为缓存失败阻断用户取消关注
 		d.l.Error("取消关注后更新缓存失败",
 			logger.Error(err),
@@ -113,9 +116,12 @@ func (d *CachedRelationRepository) FollowInfo(ctx context.Context, follower int6
 }
 
 func (d *CachedRelationRepository) AddFollowRelation(ctx context.Context, c domain.FollowRelation) error {
-	err := d.dao.CreateFollowRelation(ctx, d.toEntity(c))
+	changed, err := d.dao.CreateFollowRelation(ctx, d.toEntity(c))
 	if err != nil {
 		return err
+	}
+	if !changed {
+		return nil
 	}
 	// 这里要更新在 Redis 上的缓存计数，对于 A 关注了 B 来说，这里要增加 A 的 followee 的数量
 	// 同时要增加 B 的 follower 的数量

@@ -53,6 +53,56 @@ func TestRankingTopN(t *testing.T) {
 				{Id: 1, Utime: now, Ctime: now},
 			},
 		},
+		{
+			name: "互动数据为空时不中断任务，按点赞0打分",
+			mock: func(crtl *gomock.Controller) (ArticleService, intrv1.InteractiveServiceClient) {
+				artSvc := svcmocks.NewMockArticleService(crtl)
+				artSvc.EXPECT().ListPub(gomock.Any(), gomock.Any(), 0, 3).
+					Return([]domain.Article{
+						{Id: 10, Utime: now, Ctime: now},
+						{Id: 11, Utime: now, Ctime: now},
+					}, nil)
+
+				intrSvc := intrmocks.NewMockInteractiveServiceClient(crtl)
+				intrSvc.EXPECT().GetByIds(gomock.Any(), &intrv1.GetByIdsRequest{
+					Biz: "article",
+					Ids: []int64{10, 11},
+				}).Return(&intrv1.GetByIdsResponse{
+					Intrs: map[int64]*intrv1.Interactive{},
+				}, nil)
+				return artSvc, intrSvc
+			},
+			wantArts: []domain.Article{
+				{Id: 11, Utime: now, Ctime: now},
+				{Id: 10, Utime: now, Ctime: now},
+			},
+		},
+		{
+			name: "部分文章缺少互动记录时按0赞参与排序",
+			mock: func(crtl *gomock.Controller) (ArticleService, intrv1.InteractiveServiceClient) {
+				artSvc := svcmocks.NewMockArticleService(crtl)
+				artSvc.EXPECT().ListPub(gomock.Any(), gomock.Any(), 0, 3).
+					Return([]domain.Article{
+						{Id: 20, Utime: now, Ctime: now},
+						{Id: 21, Utime: now, Ctime: now},
+					}, nil)
+
+				intrSvc := intrmocks.NewMockInteractiveServiceClient(crtl)
+				intrSvc.EXPECT().GetByIds(gomock.Any(), &intrv1.GetByIdsRequest{
+					Biz: "article",
+					Ids: []int64{20, 21},
+				}).Return(&intrv1.GetByIdsResponse{
+					Intrs: map[int64]*intrv1.Interactive{
+						21: {BizId: 21, LikeCnt: 5},
+					},
+				}, nil)
+				return artSvc, intrSvc
+			},
+			wantArts: []domain.Article{
+				{Id: 21, Utime: now, Ctime: now},
+				{Id: 20, Utime: now, Ctime: now},
+			},
+		},
 	}
 
 	for _, tt := range testCases {

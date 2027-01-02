@@ -43,6 +43,9 @@ func (k *InteractiveReadEventBatchConsumer) Start() error {
 }
 
 func (k *InteractiveReadEventBatchConsumer) Consume(msg []*sarama.ConsumerMessage, ts []ReadEvent) error {
+	if len(ts) == 0 {
+		return nil
+	}
 	ids := make([]int64, 0, len(ts))
 	bizs := make([]string, 0, len(ts))
 	for _, evt := range ts {
@@ -53,9 +56,12 @@ func (k *InteractiveReadEventBatchConsumer) Consume(msg []*sarama.ConsumerMessag
 	defer cancel()
 	err := k.repo.BatchIncrReadCnt(ctx, bizs, ids)
 	if err != nil {
-		k.l.Error("批量增加阅读量失败",
-			logger.Field{Key: "ids", Value: ids},
-			logger.Error(err))
+		if k.l != nil {
+			k.l.Error("批量增加阅读量失败",
+				logger.Field{Key: "ids", Value: ids},
+				logger.Error(err))
+		}
+		return err
 	}
 	return nil
 }

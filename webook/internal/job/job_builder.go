@@ -52,6 +52,7 @@ func (c *CronJobBuilder) Build(j Job) cron.Job {
 				strconv.FormatBool(success)).Observe(float64(duration))
 		}()
 		err := j.Run()
+		success = err == nil
 		if err != nil {
 			span.RecordError(err)
 			c.l.Error("运行任务失败了",

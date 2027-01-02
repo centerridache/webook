@@ -76,9 +76,12 @@ func (c *CachedReadCntRepository) Collected(ctx context.Context, biz string, id 
 
 func (c *CachedReadCntRepository) IncrLike(ctx context.Context,
 	biz string, bizId int64, uid int64) error {
-	err := c.dao.InsertLikeInfo(ctx, biz, bizId, uid)
+	changed, err := c.dao.InsertLikeInfo(ctx, biz, bizId, uid)
 	if err != nil {
 		return err
+	}
+	if !changed {
+		return nil
 	}
 	// 这两个操作可以考虑合并为一个操作
 	err = c.cache.IncrLikeCntIfPresent(ctx, biz, bizId)
@@ -103,11 +106,18 @@ func (c *CachedReadCntRepository) LikeTop(ctx context.Context, biz string) ([]do
 
 func (c *CachedReadCntRepository) DecrLike(ctx context.Context,
 	biz string, bizId int64, uid int64) error {
-	err := c.dao.DeleteLikeInfo(ctx, biz, bizId, uid)
+	changed, err := c.dao.DeleteLikeInfo(ctx, biz, bizId, uid)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	err = c.cache.DecrLikeCntIfPresent(ctx, biz, bizId)
 	if err != nil && !errors.Is(err, cache.ErrKeyNotExist) {
 		return err
 	}
-	return c.cache.DecrLikeCntIfPresent(ctx, biz, bizId)
+	return nil
 }
 
 func (c *CachedReadCntRepository) IncrReadCnt(ctx context.Context, biz string, bizId int64) error {
@@ -125,7 +135,21 @@ func (c *CachedReadCntRepository) IncrReadCnt(ctx context.Context, biz string, b
 
 func (c *CachedReadCntRepository) BatchIncrReadCnt(ctx context.Context,
 	bizs []string, bizIds []int64) error {
-	return c.dao.BatchIncrReadCnt(ctx, bizs, bizIds)
+	err := c.dao.BatchIncrReadCnt(ctx, bizs, bizIds)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < len(bizs) && i < len(bizIds); i++ {
+		if er := c.cache.IncrReadCntIfPresent(ctx, bizs[i], bizIds[i]); er != nil && !errors.Is(er, cache.ErrKeyNotExist) {
+			if c.l != nil {
+				c.l.Error("批量更新阅读量缓存失败",
+					logger.String("biz", bizs[i]),
+					logger.Int64("bizId", bizIds[i]),
+					logger.Error(er))
+			}
+		}
+	}
+	return nil
 }
 
 func (c *CachedReadCntRepository) AddCollectionItem(ctx context.Context,
@@ -136,17 +160,24 @@ func (c *CachedReadCntRepository) AddCollectionItem(ctx context.Context,
 		BizId: bizId,
 		Uid:   uid,
 	})
+	if err != nil {
+		return err
+	}
+	err = c.cache.IncrCollectCntIfPresent(ctx, biz, bizId)
 	if err != nil && !errors.Is(err, cache.ErrKeyNotExist) {
 		return err
 	}
-	return c.cache.IncrCollectCntIfPresent(ctx, biz, bizId)
+	return nil
 }
 
 func (c *CachedReadCntRepository) RemoveCollectionItem(ctx context.Context,
 	biz string, bizId int64, uid int64) error {
-	err := c.dao.DeleteCollectionBiz(ctx, biz, bizId, uid)
+	changed, err := c.dao.DeleteCollectionBiz(ctx, biz, bizId, uid)
 	if err != nil {
 		return err
+	}
+	if !changed {
+		return nil
 	}
 	err = c.cache.DecrCollectCntIfPresent(ctx, biz, bizId)
 	if err != nil && !errors.Is(err, cache.ErrKeyNotExist) {

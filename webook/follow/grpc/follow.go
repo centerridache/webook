@@ -26,8 +26,21 @@ func (f *FollowServiceServer) Register(server grpc.ServiceRegistrar) {
 	followv1.RegisterFollowServiceServer(server, f)
 }
 
+func clampFollowPagination(offset, limit int64) (int64, int64) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 500 {
+		limit = 500
+	}
+	return offset, limit
+}
+
 func (f *FollowServiceServer) GetFollowee(ctx context.Context, request *followv1.GetFolloweeRequest) (*followv1.GetFolloweeResponse, error) {
-	relationList, err := f.svc.GetFollowee(ctx, request.GetFollower(), request.GetOffset(), request.GetLimit())
+	offset, limit := clampFollowPagination(request.GetOffset(), request.GetLimit())
+	relationList, err := f.svc.GetFollowee(ctx, request.GetFollower(), offset, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +54,10 @@ func (f *FollowServiceServer) GetFollowee(ctx context.Context, request *followv1
 }
 
 func (f *FollowServiceServer) GetFollower(ctx context.Context, request *followv1.GetFollowerRequest) (*followv1.GetFollowerResponse, error) {
-	relationList, err := f.svc.GetFollower(ctx, request.GetFollowee(), 0, 1000)
+	// followv1.GetFollowerRequest proto currently only carries followee (no offset/limit fields);
+	// use bounded pagination limit (500) instead of hardcoded 1000.
+	offset, limit := clampFollowPagination(0, 500)
+	relationList, err := f.svc.GetFollower(ctx, request.GetFollowee(), offset, limit)
 	if err != nil {
 		return nil, err
 	}

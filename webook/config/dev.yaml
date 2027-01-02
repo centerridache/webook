@@ -74,14 +74,14 @@ grpc:
 
 # 发布前内容审核（默认 local，仅敏感词兜底）
 # provider 支持：local | deepseek | openai
-# DeepSeek 建议：provider=deepseek，api_key_env=DEEPSEEK_API_KEY；审核默认 deepseek-reasoner（较慢，勿把 timeout 设太短）
+# DeepSeek 建议：provider=deepseek，api_key_env=DEEPSEEK_API_KEY；单次审核超时上限为 15000ms
 content_review:
   provider: "deepseek" # local | deepseek | openai
   base_url: "https://api.deepseek.com/v1"
   api_key: ""
   api_key_env: "DEEPSEEK_API_KEY"
   model: "deepseek-reasoner"
-  timeout_ms: 120000
+  timeout_ms: 15000
   strict_mode: true
   block_words:
     - "赌博"

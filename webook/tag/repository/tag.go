@@ -86,7 +86,7 @@ func (repo *CachedTagRepository) BindTagToBiz(ctx context.Context, uid int64, bi
 	// 按照我们的说法，我们是要覆盖式地执行打标签
 	// 新的标签完全覆盖老的标签
 	// 按道理应该是 repository 去控制的
-	return repo.dao.CreateTagBiz(ctx, slice.Map(tags, func(idx int, src int64) dao.TagBiz {
+	return repo.dao.CreateTagBiz(ctx, uid, biz, bizId, slice.Map(tags, func(idx int, src int64) dao.TagBiz {
 		return dao.TagBiz{
 			Tid:   src,
 			BizId: bizId,
@@ -116,10 +116,12 @@ func (repo *CachedTagRepository) GetTags(ctx context.Context, uid int64) ([]doma
 	res = slice.Map(tags, func(idx int, src dao.Tag) domain.Tag {
 		return repo.toDomain(src)
 	})
-	err = repo.cache.Append(ctx, uid, res...)
-	if err != nil {
-		// 记录日志
-		// 缓存回写失败，不认为是一个问题
+	if len(res) > 0 {
+		err = repo.cache.Append(ctx, uid, res...)
+		if err != nil && repo.l != nil {
+			// 缓存回写失败，不认为是一个问题
+			repo.l.Error("回写标签缓存失败", logger.Error(err), logger.Int64("uid", uid))
+		}
 	}
 	return res, nil
 }
@@ -140,11 +142,12 @@ func (repo *CachedTagRepository) CreateTag(ctx context.Context, tag domain.Tag) 
 	if err != nil {
 		return 0, err
 	}
+	tag.Id = id
 	// 也可以考虑用 DelTags
 	// 记得更新你的缓存
 	err = repo.cache.Append(ctx, tag.Uid, tag)
-	if err != nil {
-		// 记录日志
+	if err != nil && repo.l != nil {
+		repo.l.Error("追加标签缓存失败", logger.Error(err), logger.Int64("uid", tag.Uid))
 	}
 	return id, nil
 }

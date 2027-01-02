@@ -41,7 +41,6 @@ func (r *RankingJob) Name() string {
 
 func (r *RankingJob) Run() error {
 	r.localLock.Lock()
-	defer r.localLock.Unlock()
 	if r.lock == nil {
 		// 说明当前节点没有拿到锁，尝试拿到，只给一秒
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -52,26 +51,29 @@ func (r *RankingJob) Run() error {
 			Max:      3,
 		}, time.Second)
 		if err != nil {
+			r.localLock.Unlock()
 			// 没拿到应该是其他节点拿到锁
 			return nil
 		}
 		r.lock = lock
 
 		// 启动一个 goroutine 来自动续约，确保这里一直拿着锁
-		go func() {
-			r.localLock.Lock()
-			defer r.localLock.Unlock()
-			// 自动续约
-			err := lock.AutoRefresh(r.timeout/2, time.Second)
-			// 推出续约
-			// 这里续约失败
-			if err != nil {
-				// 下一次继续抢
+		// 注意：绝不能在持锁期间调用 AutoRefresh，否则会与后续 Run/Close 死锁
+		go func(curLock *rlock.Lock) {
+			err := curLock.AutoRefresh(r.timeout/2, time.Second)
+			if err != nil && r.l != nil {
+				// 退出续约，下一次继续抢
 				r.l.Error("续约失败", logger.Error(err))
 			}
-			r.lock = nil
-		}()
+			r.localLock.Lock()
+			if r.lock == curLock {
+				r.lock = nil
+			}
+			r.localLock.Unlock()
+		}(lock)
 	}
+	r.localLock.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
 	defer cancel()
 	return r.svc.TopN(ctx)
@@ -82,6 +84,9 @@ func (r *RankingJob) Close() error {
 	lock := r.lock
 	r.lock = nil
 	r.localLock.Unlock()
+	if lock == nil {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return lock.Unlock(ctx)

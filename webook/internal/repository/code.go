@@ -3,7 +3,6 @@
 import (
 	"context"
 	_ "embed"
-	"errors"
 
 	"github.com/webook-project/webook/webook/internal/repository/cache"
 )
@@ -13,9 +12,9 @@ var (
 	luaSetCode string
 	//go:embed lua/verify_code.lua
 	luaVerifyCode             string
-	ErrCodeSendTooMany        = errors.New("发送验证码太频繁")
-	ErrUnknownForCode         = errors.New("发送验证码遇到未知错误")
-	ErrCodeVerifyTooManyTimes = errors.New("验证次数太多")
+	ErrCodeSendTooMany        = cache.ErrCodeSendTooMany
+	ErrUnknownForCode         = cache.ErrUnknownForCode
+	ErrCodeVerifyTooManyTimes = cache.ErrCodeVerifyTooManyTimes
 )
 
 type CodeRepository interface {

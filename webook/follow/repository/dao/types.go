@@ -43,10 +43,10 @@ type FollowRelationDao interface {
 	// FollowerRelationList 获取某人的粉丝列表
 	FollowerRelationList(ctx context.Context, followee, offset, limit int64) ([]FollowRelation, error)
 	FollowRelationDetail(ctx context.Context, follower int64, followee int64) (FollowRelation, error)
-	// CreateFollowRelation 创建联系人
-	CreateFollowRelation(ctx context.Context, c FollowRelation) error
-	// UpdateStatus 更新状态
-	UpdateStatus(ctx context.Context, followee int64, follower int64, status uint8) error
+	// CreateFollowRelation 创建关注关系，返回状态是否实际发生了从未关注到已关注的变更
+	CreateFollowRelation(ctx context.Context, c FollowRelation) (bool, error)
+	// UpdateStatus 更新状态，返回状态是否实际发生了变更
+	UpdateStatus(ctx context.Context, followee int64, follower int64, status uint8) (bool, error)
 	// CntFollower 统计计算关注自己的人有多少
 	CntFollower(ctx context.Context, uid int64) (int64, error)
 	// CntFollowee 统计自己关注了多少人

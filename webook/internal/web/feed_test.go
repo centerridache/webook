@@ -56,7 +56,7 @@ func TestFeedHandler_List(t *testing.T) {
 	}
 
 	artSvc := svcmocks.NewMockArticleService(ctrl)
-	artSvc.EXPECT().GetById(gomock.Any(), int64(88)).Return(domain.Article{
+	artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(88), int64(0)).Return(domain.Article{
 		Id:      88,
 		Title:   "Go 推拉结合 Feed 架构实践",
 		Content: "<p>深入剖析写扩散与读扩散在百万粉丝场景下的动态切换。</p>",
@@ -97,4 +97,60 @@ func TestFeedHandler_List(t *testing.T) {
 	assert.Contains(t, body.Data.Items[0].ArticleBrief, "深入剖析写扩散与读扩散")
 	assert.Equal(t, "follow_event", body.Data.Items[1].Type)
 	assert.Equal(t, "读者阿明", body.Data.Items[1].ActorName)
+}
+
+func TestFeedHandler_List_HidesUnpublishedAndWithdrawnArticles(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	now := time.Now().Unix()
+	feedCli := &stubFeedSvcClient{
+		events: []*feedv1.FeedEvent{
+			{
+				Id:      201,
+				Type:    "article_event",
+				Ctime:   now,
+				Content: `{"uid":"2","aid":"91","title":"已撤回文章"}`,
+			},
+			{
+				Id:      202,
+				Type:    "like_event",
+				Ctime:   now - 30,
+				Content: `{"liker":"3","bizId":"92"}`,
+			},
+		},
+	}
+
+	artSvc := svcmocks.NewMockArticleService(ctrl)
+	artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(91), int64(0)).Return(domain.Article{
+		Id:     91,
+		Title:  "草稿标题绝不能泄漏",
+		Status: domain.ArticleStatusPrivate,
+	}, nil)
+	artSvc.EXPECT().GetPublishedById(gomock.Any(), int64(92), int64(0)).Return(domain.Article{}, assert.AnError)
+
+	userSvc := svcmocks.NewMockUserService(ctrl)
+	userSvc.EXPECT().Profile(gomock.Any(), gomock.Any()).Return(domain.User{Id: 2, Nickname: "作者"}, nil).AnyTimes()
+
+	hdl := NewFeedHandler(feedCli, nil, artSvc, userSvc, nil, &logger.NopLogger{})
+	server := gin.New()
+	server.Use(func(ctx *gin.Context) {
+		ctx.Set("users", ijwt.UserClaims{Id: 1})
+	})
+	hdl.RegisterRoutes(server)
+
+	req, err := http.NewRequest(http.MethodPost, "/feed/list", bytes.NewBufferString(`{"limit":10,"filter":"all"}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	server.ServeHTTP(resp, req)
+	require.Equal(t, http.StatusOK, resp.Code)
+
+	var body struct {
+		Code int          `json:"code"`
+		Data FeedListResp `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+	assert.Empty(t, body.Data.Items)
+	assert.NotContains(t, resp.Body.String(), "草稿标题绝不能泄漏")
 }

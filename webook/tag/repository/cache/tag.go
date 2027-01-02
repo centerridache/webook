@@ -32,6 +32,9 @@ func (r *RedisTagCache) DelTags(ctx context.Context, uid int64) error {
 }
 
 func (r *RedisTagCache) Append(ctx context.Context, uid int64, tags ...domain.Tag) error {
+	if len(tags) == 0 {
+		return nil
+	}
 	data := make([]any, 0, len(tags))
 	key := r.userTagsKey(uid)
 	pip := r.client.Pipeline()
@@ -61,6 +64,9 @@ func (r *RedisTagCache) GetTags(ctx context.Context, uid int64) ([]domain.Tag, e
 	if err != nil {
 		return nil, err
 	}
+	if len(data) == 0 {
+		return nil, ErrKeyNotExist
+	}
 	res := make([]domain.Tag, 0, len(data))
 	for _, ele := range data {
 		var t domain.Tag
@@ -79,6 +85,7 @@ func (r *RedisTagCache) userTagsKey(uid int64) string {
 
 func NewRedisTagCache(client redis.Cmdable) TagCache {
 	return &RedisTagCache{
-		client: client,
+		client:     client,
+		expiration: 24 * time.Hour,
 	}
 }

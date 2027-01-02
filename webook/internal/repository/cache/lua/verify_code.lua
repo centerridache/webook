@@ -18,7 +18,7 @@ if cnt <= 0 then
     return -1
 elseif expectedCode == code then
     -- 验证码正确
-    redis.call("set", cntKey, -1)
+    redis.call("set", cntKey, -1, "KEEPTTL")
     return 0
 else
     -- 验证码错误，次数减一

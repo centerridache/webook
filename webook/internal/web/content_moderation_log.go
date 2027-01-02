@@ -77,7 +77,9 @@ func writeModerationLog(ctx context.Context, uid int64, title, content string, r
 	if latency < 0 {
 		latency = 0
 	}
-	_ = db.WithContext(ctx).Create(&contentReviewLog{
+	logCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_ = db.WithContext(logCtx).Create(&contentReviewLog{
 		UID:        uid,
 		Title:      title,
 		Allow:      res.Allow,

@@ -4,38 +4,63 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
-	"github.com/webook-project/webook/webook/internal/service"
-	"github.com/webook-project/webook/webook/internal/service/oauth2/wechat"
-	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	uuid "github.com/lithammer/shortuuid/v4"
+	"github.com/spf13/viper"
+	"github.com/webook-project/webook/webook/internal/service"
+	"github.com/webook-project/webook/webook/internal/service/oauth2/wechat"
+	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 )
 
+const defaultDevWechatStateKey = "95osj3fUD7foxmlYdDbncXz4VD2igvf1"
+
 type OAuth2WechatHandler struct {
-	svc     wechat.Service
-	userSvc service.UserService
+	svc          wechat.Service
+	userSvc      service.UserService
 	ijwt.Handler
-	stateKey []byte
-	//cfg      WechatHandlerConfig
+	stateKey     []byte
+	cookieSecure bool
 }
 
-//type WechatHandlerConfig struct {
-//	Secure bool
-//	//StateKey
-//}
+func isProdEnv() bool {
+	return strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("WEBOOK_ENV")), "prod")
+}
+
+func resolveWechatStateKey() []byte {
+	if v := strings.TrimSpace(os.Getenv("WECHAT_STATE_KEY")); v != "" {
+		return []byte(v)
+	}
+	if v := strings.TrimSpace(viper.GetString("oauth2.wechat.state_key")); v != "" {
+		return []byte(v)
+	}
+	if isProdEnv() {
+		panic("生产环境未配置微信 OAuth2 stateKey，请设置 WECHAT_STATE_KEY 或 oauth2.wechat.state_key")
+	}
+	return []byte(defaultDevWechatStateKey)
+}
+
+func resolveWechatCookieSecure() bool {
+	if viper.IsSet("oauth2.wechat.cookie_secure") {
+		return viper.GetBool("oauth2.wechat.cookie_secure")
+	}
+	return isProdEnv()
+}
 
 func NewOAuth2WechatHandler(svc wechat.Service,
 	userSvc service.UserService,
 	jwtHdl ijwt.Handler) *OAuth2WechatHandler {
 	return &OAuth2WechatHandler{
-		svc:      svc,
-		userSvc:  userSvc,
-		Handler:  jwtHdl,
-		stateKey: []byte("95osj3fUD7foxmlYdDbncXz4VD2igvf1"),
-		//cfg:      cfg,
+		svc:          svc,
+		userSvc:      userSvc,
+		Handler:      jwtHdl,
+		stateKey:     resolveWechatStateKey(),
+		cookieSecure: resolveWechatCookieSecure(),
 	}
 }
 
@@ -82,14 +107,21 @@ func (h *OAuth2WechatHandler) setStateCookie(ctx *gin.Context, state string) err
 	}
 	ctx.SetCookie("jwt-state", tokenStr,
 		600, "/oauth2/wechat/callback",
-		// 线上把 secure 做成 true
-		"", false, true)
+		"", h.cookieSecure, true)
 	return nil
+}
+
+func (h *OAuth2WechatHandler) clearStateCookie(ctx *gin.Context) {
+	ctx.SetCookie("jwt-state", "",
+		-1, "/oauth2/wechat/callback",
+		"", h.cookieSecure, true)
 }
 
 func (h *OAuth2WechatHandler) Callback(ctx *gin.Context) {
 	code := ctx.Query("code")
 	err := h.verifyState(ctx)
+	// 在写出响应前立即清除一次性 state cookie，防止重放且确保 Set-Cookie 头被发送
+	h.clearStateCookie(ctx)
 	if err != nil {
 		ctx.JSON(http.StatusOK, Result{
 			Code: 5,
@@ -141,9 +173,12 @@ func (h *OAuth2WechatHandler) verifyState(ctx *gin.Context) error {
 
 	var sc StateClaims
 	token, err := jwt.ParseWithClaims(ck, &sc, func(token *jwt.Token) (interface{}, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+		}
 		return h.stateKey, nil
 	})
-	if err != nil || !token.Valid {
+	if err != nil || token == nil || !token.Valid {
 		return fmt.Errorf("token 已经过期了, %w", err)
 	}
 

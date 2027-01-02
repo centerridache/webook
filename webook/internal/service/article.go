@@ -156,7 +156,8 @@ func (a *articleService) notifyArticleSearchSync(ctx context.Context, id int64, 
 		Content: content,
 	}
 	go func() {
-		bg := context.Background()
+		bg, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
 		if er := a.producer.ProduceArticleSearchSyncEvent(bg, evt); er != nil {
 			a.l.Error("同步搜索索引失败",
 				logger.Int64("art_id", id),

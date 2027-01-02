@@ -1,6 +1,7 @@
 package ioc
 
 import (
+	"os"
 	"strings"
 	"time"
 
@@ -35,6 +36,13 @@ func InitWebServer(
 		gin.SetMode(gin.ReleaseMode)
 	}
 	server := gin.Default()
+	trustedProxies := viper.GetStringSlice("web.trusted_proxies")
+	if len(trustedProxies) == 0 {
+		trustedProxies = nil
+	}
+	if err := server.SetTrustedProxies(trustedProxies); err != nil {
+		panic(err)
+	}
 	server.Use(mdls...)
 	userHdl.RegisterRoutes(server)
 	articleHdl.RegisterRoutes(server)
@@ -80,7 +88,7 @@ func InitMiddlewares(
 			Subsystem:  "webook",
 			Name:       "gin_http",
 			Help:       "统计 GIN 的 HTTP 接口",
-			InstanceID: "my-instance-1",
+			InstanceID: resolveInstanceID(),
 		}).Build(),
 		otelgin.Middleware("webook"),
 	}
@@ -118,7 +126,6 @@ func InitMiddlewares(
 	}
 
 	jwtBuilder := middleware.NewLoginJWTMiddlewareBuilder(jwtHdl).
-		IgnorePaths("/users/signup").
 		IgnorePaths("/users/register/code/send").
 		IgnorePaths("/users/register/code/verify").
 		IgnorePaths("/users/register/complete").
@@ -145,6 +152,16 @@ func InitMiddlewares(
 	}
 	mdls = append(mdls, jwtBuilder.Build())
 	return mdls
+}
+
+func resolveInstanceID() string {
+	if pod := strings.TrimSpace(os.Getenv("POD_NAME")); pod != "" {
+		return pod
+	}
+	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
+		return strings.TrimSpace(host)
+	}
+	return "webook-gateway"
 }
 
 func corsHdl() gin.HandlerFunc {

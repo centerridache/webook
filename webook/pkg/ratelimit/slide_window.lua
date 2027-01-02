@@ -9,6 +9,10 @@ local window = tonumber(ARGV[1])
 -- 阈值
 local threshold = tonumber( ARGV[2])
 local now = tonumber(ARGV[3])
+local member = ARGV[4]
+if not member or member == "" then
+    member = tostring(now)
+end
 -- 窗口的起始时间
 local min = now - window
 
@@ -19,8 +23,8 @@ if cnt >= threshold then
     -- 执行限流
     return "true"
 else
-    -- 把 score 和 member 都设置成 now
-    redis.call('ZADD', key, now, now)
+    -- 使用唯一 member 防止同毫秒突发请求互相覆盖
+    redis.call('ZADD', key, now, member)
     redis.call('PEXPIRE', key, window)
     return "false"
 end

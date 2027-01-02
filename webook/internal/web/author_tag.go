@@ -215,9 +215,12 @@ func (h *AuthorTagHandler) AttachTags(ctx *gin.Context, req AttachTagsReq, uc ij
 	if h.tagSvc == nil {
 		return ginx.Result{Code: 5, Msg: "标签服务暂不可用"}, nil
 	}
-	biz := strings.TrimSpace(req.Biz)
+	biz := strings.ToLower(strings.TrimSpace(req.Biz))
 	if biz == "" {
 		biz = "article"
+	}
+	if biz != "article" {
+		return ginx.Result{Code: 4, Msg: "不支持的资源类型"}, nil
 	}
 	if req.BizId <= 0 {
 		return ginx.Result{Code: 4, Msg: "资源 ID 无效"}, nil
@@ -279,23 +282,28 @@ func (h *AuthorTagHandler) GetBizTags(ctx *gin.Context) {
 		ctx.JSON(http.StatusOK, ginx.Result{Data: []TagVO{}})
 		return
 	}
-	biz := strings.TrimSpace(req.Biz)
+	biz := strings.ToLower(strings.TrimSpace(req.Biz))
 	if biz == "" {
 		biz = "article"
 	}
+	if biz != "article" {
+		ctx.JSON(http.StatusOK, ginx.Result{Data: []TagVO{}})
+		return
+	}
 	reqCtx := ctx.Request.Context()
 	viewerID := optionalViewerID(ctx)
-	ownerUID := req.AuthorId
+	var ownerUID int64
 
-	if biz == "article" && h.artSvc != nil && ownerUID <= 0 {
+	// 忽略客户端传入的 req.AuthorId，始终通过 artSvc 校验文章归属与发布状态
+	if h.artSvc != nil {
 		// 创作者本人编辑草稿时可读取草稿标签，公开访客仅能读取已发表文章标签
 		if viewerID > 0 {
-			if draft, err := h.artSvc.GetById(reqCtx, req.BizId); err == nil && draft.Author.Id == viewerID {
+			if draft, err := h.artSvc.GetById(reqCtx, req.BizId); err == nil && draft.Id > 0 && draft.Author.Id == viewerID {
 				ownerUID = draft.Author.Id
 			}
 		}
 		if ownerUID <= 0 {
-			if pub, err := h.artSvc.GetPublishedById(reqCtx, req.BizId, viewerID); err == nil && pub.Status == domain.ArticleStatusPublished {
+			if pub, err := h.artSvc.GetPublishedById(reqCtx, req.BizId, viewerID); err == nil && pub.Id > 0 && pub.Status == domain.ArticleStatusPublished {
 				ownerUID = pub.Author.Id
 			}
 		}
@@ -492,12 +500,18 @@ func (h *AuthorTagHandler) AuthorArticles(ctx *gin.Context) {
 		return
 	}
 
-	// 严格只保留已公开发表（Status == ArticleStatusPublished）的作品，绝不泄漏草稿或撤回私密内容
+	// 严格只保留已公开发表（Status == ArticleStatusPublished）的作品，并通过 GetPublishedById 读取线上发布版本，
+	// 防止制作库未发布草稿或缓存残留的已撤回文章内容泄漏。
 	pubArts := make([]domain.Article, 0, len(allArts))
 	for _, art := range allArts {
-		if art.Status == domain.ArticleStatusPublished {
-			pubArts = append(pubArts, art)
+		if art.Status != domain.ArticleStatusPublished {
+			continue
 		}
+		pub, pErr := h.artSvc.GetPublishedById(rpcCtx, art.Id, 0)
+		if pErr != nil || pub.Id <= 0 || pub.Status != domain.ArticleStatusPublished {
+			continue
+		}
+		pubArts = append(pubArts, pub)
 	}
 
 	tagMap := make(map[int64][]TagVO, len(pubArts))

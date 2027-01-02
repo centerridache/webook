@@ -2,6 +2,7 @@
 
 import (
 	"context"
+	"errors"
 	"github.com/IBM/sarama"
 	"github.com/webook-project/webook/webook/pkg/logger"
 	"github.com/webook-project/webook/webook/pkg/saramax"
@@ -42,12 +43,22 @@ func (a *ArticleConsumer) Start() error {
 	if err != nil {
 		return err
 	}
+	ctx := context.Background()
 	go func() {
-		err := cg.Consume(context.Background(),
-			[]string{topicSyncArticle},
-			saramax.NewHandler[ArticleEvent](a.l, a.Consume))
-		if err != nil {
-			a.l.Error("退出了消费循环异常", logger.Error(err))
+		for {
+			err := cg.Consume(ctx,
+				[]string{topicSyncArticle},
+				saramax.NewHandler[ArticleEvent](a.l, a.Consume))
+			if err != nil {
+				if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+					return
+				}
+				a.l.Error("退出了消费循环异常", logger.Error(err))
+				time.Sleep(time.Second)
+			}
+			if ctx.Err() != nil {
+				return
+			}
 		}
 	}()
 	return err

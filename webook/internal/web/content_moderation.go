@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/viper"
 )
@@ -17,8 +20,58 @@ import (
 // 内联 base64 图片不参与文本审核（体积大且无视觉模型）；发布仍使用原文 content。
 var reInlineDataImage = regexp.MustCompile(`(?i)data:image/[^;]+;base64,[a-z0-9+/=\-_]+`)
 
-// defaultDeepSeekModerationModel 为未配置 model 或误配为 GPT 名时的 DeepSeek 审核模型。
-const defaultDeepSeekModerationModel = "deepseek-reasoner"
+const (
+	// defaultDeepSeekModerationModel 为未配置 model 或误配为 GPT 名时的 DeepSeek 审核模型。
+	defaultDeepSeekModerationModel = "deepseek-reasoner"
+	maxModerationTimeout           = 15 * time.Second
+	maxModerationRespBytes         = 1 << 20 // 1 MiB
+	maxModerationTitleRunes        = 200
+	maxModerationContentRunes      = 8000
+)
+
+var (
+	moderationCfgSnapshot atomic.Pointer[articleModerationConfig]
+	moderationHTTPClient  = &http.Client{Timeout: maxModerationTimeout}
+)
+
+func defaultModerationConfig() articleModerationConfig {
+	return articleModerationConfig{
+		Provider:   "local",
+		BaseURL:    "https://api.deepseek.com/v1",
+		APIKeyEnv:  "DEEPSEEK_API_KEY",
+		Model:      defaultDeepSeekModerationModel,
+		TimeoutMS:  int(maxModerationTimeout / time.Millisecond),
+		StrictMode: true,
+		BlockWords: []string{"赌博", "毒品", "黄赌毒", "仇恨", "恐怖袭击", "诈骗教程", "洗钱"},
+	}
+}
+
+// ReloadModerationConfig 从 Viper 刷新内容审核配置并原子替换内存快照（由启动及 viper.OnConfigChange 调用）。
+func ReloadModerationConfig() {
+	cfg := defaultModerationConfig()
+	_ = viper.UnmarshalKey("content_review", &cfg)
+	if len(cfg.BlockWords) > 0 {
+		words := make([]string, len(cfg.BlockWords))
+		copy(words, cfg.BlockWords)
+		cfg.BlockWords = words
+	}
+	moderationCfgSnapshot.Store(&cfg)
+}
+
+func getModerationConfig() articleModerationConfig {
+	if snap := moderationCfgSnapshot.Load(); snap != nil {
+		return *snap
+	}
+	return defaultModerationConfig()
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
+}
 
 type articleModerationConfig struct {
 	Provider   string   `yaml:"provider"`
@@ -62,15 +115,7 @@ type moderationRuntimeInfo struct {
 }
 
 func currentModerationRuntimeInfo() moderationRuntimeInfo {
-	cfg := articleModerationConfig{
-		Provider:   "local",
-		BaseURL:    "https://api.deepseek.com/v1",
-		APIKeyEnv:  "DEEPSEEK_API_KEY",
-		Model:      defaultDeepSeekModerationModel,
-		TimeoutMS:  90000,
-		StrictMode: true,
-	}
-	_ = viper.UnmarshalKey("content_review", &cfg)
+	cfg := getModerationConfig()
 
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if provider == "" {
@@ -106,29 +151,25 @@ func stripInlineDataImagesForModeration(s string) string {
 }
 
 func moderateArticle(ctx context.Context, title, content string) (articleModerationResult, error) {
-	cfg := articleModerationConfig{
-		Provider:   "local",
-		BaseURL:    "https://api.deepseek.com/v1",
-		APIKeyEnv:  "DEEPSEEK_API_KEY",
-		Model:      defaultDeepSeekModerationModel,
-		TimeoutMS:  90000,
-		StrictMode: true,
-		BlockWords: []string{"赌博", "毒品", "黄赌毒", "仇恨", "恐怖袭击", "诈骗教程", "洗钱"},
-	}
-	_ = viper.UnmarshalKey("content_review", &cfg)
+	cfg := getModerationConfig()
 
 	textForReview := stripInlineDataImagesForModeration(content)
 	mergedText := title + " " + textForReview
+
+	// 高风险组合词硬拦截：立即拒绝，绝不允许 LLM 覆盖放行
+	if combo := hitRiskCombo(mergedText, builtInStrictRiskCombos); combo != "" {
+		return articleModerationResult{
+			Allow:    false,
+			Reason:   fmt.Sprintf("内容命中高风险组合词：%s", combo),
+			Provider: "local",
+		}, nil
+	}
+
 	localRisk := false
 	localReason := ""
 	if hit := hitBlockedWords(mergedText, cfg.BlockWords); hit != "" {
 		localRisk = true
 		localReason = fmt.Sprintf("内容包含敏感词：%s", hit)
-	}
-	if combo := hitRiskCombo(mergedText, builtInStrictRiskCombos); combo != "" {
-		localRisk = true
-		// 组合词命中优先级更高，覆盖普通敏感词理由
-		localReason = fmt.Sprintf("内容命中高风险组合词：%s", combo)
 	}
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if provider == "" {
@@ -233,8 +274,8 @@ func hitRiskCombo(text string, combos [][]string) string {
 
 func moderateWithOpenAI(parent context.Context, cfg articleModerationConfig, apiKey, title, content string, localRisk bool, localReason string) (articleModerationResult, error) {
 	timeout := time.Duration(cfg.TimeoutMS) * time.Millisecond
-	if timeout <= 0 {
-		timeout = 90 * time.Second
+	if timeout <= 0 || timeout > maxModerationTimeout {
+		timeout = maxModerationTimeout
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -247,6 +288,9 @@ func moderateWithOpenAI(parent context.Context, cfg articleModerationConfig, api
 	if model == "" {
 		model = "gpt-4o-mini"
 	}
+
+	titleForLLM := truncateRunes(title, maxModerationTitleRunes)
+	contentForLLM := truncateRunes(content, maxModerationContentRunes)
 
 	systemPrompt := `你是社区公开发布场景的内容安全审核员。仅在存在明确、实质性风险时拒绝（allow=false）；对日常口语、玩笑、梗或语义模糊的闲聊应倾向放行。
 须拒绝的典型情形（命中任一类且内容明确指向实施/教唆/交易/泄露时）：
@@ -263,7 +307,7 @@ func moderateWithOpenAI(parent context.Context, cfg articleModerationConfig, api
 	if localRisk {
 		localHint = "本地规则预判：命中风险信号。原因：" + localReason
 	}
-	userPrompt := fmt.Sprintf("请审核以下内容是否适合公开发布；结合上下文独立判断，勿盲从本地预判。\n%s\n标题：%s\n正文：%s", localHint, title, content)
+	userPrompt := fmt.Sprintf("请审核以下内容是否适合公开发布；结合上下文独立判断，勿盲从本地预判。\n%s\n标题：%s\n正文：%s", localHint, titleForLLM, contentForLLM)
 
 	payload := map[string]any{
 		"model": model,
@@ -287,7 +331,7 @@ func moderateWithOpenAI(parent context.Context, cfg articleModerationConfig, api
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := moderationHTTPClient.Do(req)
 	if err != nil {
 		return articleModerationResult{}, err
 	}
@@ -303,7 +347,7 @@ func moderateWithOpenAI(parent context.Context, cfg articleModerationConfig, api
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err = json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err = json.NewDecoder(io.LimitReader(resp.Body, maxModerationRespBytes)).Decode(&parsed); err != nil {
 		return articleModerationResult{}, err
 	}
 	if len(parsed.Choices) == 0 {

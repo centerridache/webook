@@ -3,12 +3,33 @@ package dao
 import (
 	"context"
 	"encoding/json"
+	"html"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/ecodeclub/ekit/slice"
 	"github.com/olivere/elastic/v7"
 )
+
+var (
+	reScriptOrStyle = regexp.MustCompile(`(?is)<(script|style)\b[^>]*>.*?</(script|style)>`)
+	reDataImageURI  = regexp.MustCompile(`(?i)data:image/[a-z0-9.+-]+(?:;base64)?,[^\s"'<>)]*`)
+	reHTMLTag       = regexp.MustCompile(`<[^>]+>`)
+)
+
+// SanitizeArticleContent 清理富文本正文中的 script/style、内联 data:image base64 载荷和 HTML 标签，
+// 避免 ES 索引膨胀或将 HTML/base64 噪声纳入全文检索。
+func SanitizeArticleContent(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	s := reScriptOrStyle.ReplaceAllString(raw, " ")
+	s = reDataImageURI.ReplaceAllString(s, " ")
+	s = reHTMLTag.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+	return strings.Join(strings.Fields(s), " ")
+}
 
 const ArticleIndexName = "article_index"
 const TagIndexName = "tags_index"
@@ -62,7 +83,10 @@ func (h *ArticleElasticDAO) Search(ctx context.Context, tagArtIds []int64, keywo
 	if err != nil {
 		return nil, err
 	}
-	var res []Article
+	if resp == nil || resp.Hits == nil {
+		return []Article{}, nil
+	}
+	res := make([]Article, 0, len(resp.Hits.Hits))
 	for _, hit := range resp.Hits.Hits {
 		var art Article
 		err = json.Unmarshal(hit.Source, &art)
@@ -75,6 +99,7 @@ func (h *ArticleElasticDAO) Search(ctx context.Context, tagArtIds []int64, keywo
 }
 
 func (h *ArticleElasticDAO) InputArticle(ctx context.Context, art Article) error {
+	art.Content = SanitizeArticleContent(art.Content)
 	_, err := h.client.Index().Index(ArticleIndexName).
 		// 为什么要指定 ID？
 		// 确保后面文章更新的时候，我们这里产生类似的两条数据，而是更新了数据
@@ -114,7 +139,13 @@ func (s *Searcher[T]) Query(q elastic.Query) *Searcher[T] {
 
 func (s *Searcher[T]) Do(ctx context.Context) ([]T, error) {
 	resp, err := s.client.Search(s.idxName...).Do(ctx)
-	res := make([]T, 0, resp.Hits.TotalHits.Value)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || resp.Hits == nil {
+		return []T{}, nil
+	}
+	res := make([]T, 0, len(resp.Hits.Hits))
 	for _, hit := range resp.Hits.Hits {
 		var t T
 		err = json.Unmarshal(hit.Source, &t)
