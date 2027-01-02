@@ -2,6 +2,7 @@
 package wego
 
 import (
+	"github.com/robfig/cron/v3"
 	"github.com/webook-project/webook/webook/pkg/ginx"
 	"github.com/webook-project/webook/webook/pkg/grpcx"
 	"github.com/webook-project/webook/webook/pkg/saramax"
@@ -13,4 +14,5 @@ type App struct {
 	GRPCServer *grpcx.Server
 	WebServer  *ginx.Server
 	Consumers  []saramax.Consumer
+	Cron       *cron.Cron
 }

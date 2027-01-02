@@ -10,6 +10,7 @@ import (
 	service2 "github.com/webook-project/webook/webook/interactive/service"
 	article3 "github.com/webook-project/webook/webook/internal/events/article"
 	feedevt "github.com/webook-project/webook/webook/internal/events/feed"
+	userevt "github.com/webook-project/webook/webook/internal/events/user"
 	"github.com/webook-project/webook/webook/internal/repository"
 	article2 "github.com/webook-project/webook/webook/internal/repository/article"
 	"github.com/webook-project/webook/webook/internal/repository/cache"
@@ -62,6 +63,8 @@ func InitWebServer() *App {
 
 		article3.NewKafkaProducer,
 		feedevt.NewKafkaFeedProducer,
+		userevt.NewSaramaSyncProducer,
+		wire.Bind(new(userevt.Producer), new(*userevt.SaramaSyncProducer)),
 		dao.NewGORMUserDAO,
 		article.NewGORMArticleDAO,
 
@@ -78,18 +81,19 @@ func InitWebServer() *App {
 		ioc.InitSMSService,
 		ioc.InitRegistrationMailer,
 		ioc.InitWechatService,
-		service.NewUserService,
+		ioc.InitUserService,
 		service.NewCodeService,
 		service.NewArticleService,
 
 		ijwt.NewRedisJWTHandler,
 		web.NewUserHandler,
-		web.NewArticleHandler,
+		ioc.InitArticleHandler,
 		web.NewCommentHandler,
 		web.NewSearchHandler,
 		web.NewAiNewsDigestHandler,
 		web.NewFeedHandler,
 		web.NewAuthorTagHandler,
+		web.NewRewardHandler,
 		web.NewOAuth2WechatHandler,
 
 		ioc.InitWebServer,

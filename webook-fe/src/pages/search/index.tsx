@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { App, Button, Empty } from 'antd';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App, Empty } from 'antd';
 import { ArrowRightOutlined, ReadOutlined } from '@ant-design/icons';
 import { useRouter } from 'next/router';
 import axios from '@/axios/axios';
@@ -19,6 +19,8 @@ const SearchPage = () => {
     const [loading, setLoading] = useState(false);
     const [list, setList] = useState<SearchArticleItem[]>([]);
     const [searched, setSearched] = useState(false);
+    const [searchError, setSearchError] = useState<string | null>(null);
+    const searchSeqRef = useRef(0);
 
     const keyword = useMemo(() => {
         const raw = router.query.keyword;
@@ -29,21 +31,45 @@ const SearchPage = () => {
 
     useEffect(() => {
         if (!router.isReady) return;
+        const seq = ++searchSeqRef.current;
         if (!keyword) {
             setList([]);
             setSearched(false);
+            setSearchError(null);
+            setLoading(false);
             return;
         }
         setLoading(true);
+        setSearchError(null);
         axios
             .post('/search', { expression: keyword })
             .then((res) => {
+                if (seq !== searchSeqRef.current) return;
+                if (res.data?.code !== 0) {
+                    const errMsg = res.data?.msg || '搜索失败，请稍后重试';
+                    setSearchError(errMsg);
+                    setList([]);
+                    setSearched(false);
+                    message.error(errMsg);
+                    return;
+                }
                 const rows = (res.data?.data ?? []) as SearchArticleItem[];
                 setList(rows);
                 setSearched(true);
             })
-            .catch(() => message.error('搜索失败，请稍后重试'))
-            .finally(() => setLoading(false));
+            .catch(() => {
+                if (seq !== searchSeqRef.current) return;
+                const errMsg = '搜索失败，请稍后重试';
+                setSearchError(errMsg);
+                setList([]);
+                setSearched(false);
+                message.error(errMsg);
+            })
+            .finally(() => {
+                if (seq === searchSeqRef.current) {
+                    setLoading(false);
+                }
+            });
     }, [keyword, message, router.isReady]);
 
     return (
@@ -68,6 +94,10 @@ const SearchPage = () => {
             ) : !keyword ? (
                 <div className="wb-state-box">
                     <Empty description="请输入关键词进行搜索" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+                </div>
+            ) : searchError ? (
+                <div className="wb-state-box">
+                    <Empty description={searchError} image={Empty.PRESENTED_IMAGE_SIMPLE} />
                 </div>
             ) : searched && list.length === 0 ? (
                 <div className="wb-state-box">

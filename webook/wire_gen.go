@@ -13,7 +13,8 @@ import (
 	dao2 "github.com/webook-project/webook/webook/interactive/repository/dao"
 	service2 "github.com/webook-project/webook/webook/interactive/service"
 	article3 "github.com/webook-project/webook/webook/internal/events/article"
-	feedevt "github.com/webook-project/webook/webook/internal/events/feed"
+	"github.com/webook-project/webook/webook/internal/events/feed"
+	"github.com/webook-project/webook/webook/internal/events/user"
 	"github.com/webook-project/webook/webook/internal/repository"
 	article2 "github.com/webook-project/webook/webook/internal/repository/article"
 	"github.com/webook-project/webook/webook/internal/repository/cache"
@@ -36,51 +37,51 @@ func InitWebServer() *App {
 	userDao := dao.NewGORMUserDAO(db)
 	userCache := cache.NewRedisUserCache(cmdable)
 	userRepository := repository.NewCachedUserRepository(userDao, userCache)
-	userService := service.NewUserService(userRepository, loggerV1)
+	client := ioc.InitKafka()
+	syncProducer := ioc.NewSyncProducer(client)
+	saramaSyncProducer := user.NewSaramaSyncProducer(syncProducer)
+	userService := ioc.InitUserService(userRepository, loggerV1, saramaSyncProducer)
 	codeCache := cache.NewRedisCodeCache(cmdable)
 	codeRepository := repository.NewCachedCodeRepository(codeCache)
-	smsAuthService := ioc.InitSmsAuthService()
-	smsService := ioc.InitSMSService(smsAuthService)
-	registrationMailer := ioc.InitRegistrationMailer()
-	codeService := service.NewCodeService(codeRepository, smsService, smsAuthService, registrationMailer)
+	dypnsauthService := ioc.InitSmsAuthService()
+	smsService := ioc.InitSMSService(dypnsauthService)
+	mailer := ioc.InitRegistrationMailer()
+	codeService := service.NewCodeService(codeRepository, smsService, dypnsauthService, mailer)
 	userHandler := web.NewUserHandler(userService, codeService, handler, cmdable)
 	wechatService := ioc.InitWechatService(loggerV1)
 	oAuth2WechatHandler := web.NewOAuth2WechatHandler(wechatService, userService, handler)
 	articleDAO := article.NewGORMArticleDAO(db)
 	articleCache := cache.NewRedisArticleCache(cmdable)
 	articleRepository := article2.NewArticleRepository(articleDAO, articleCache, userRepository, loggerV1)
-	client := ioc.InitKafka()
-	syncProducer := ioc.NewSyncProducer(client)
 	producer := article3.NewKafkaProducer(syncProducer)
 	articleService := service.NewArticleService(articleRepository, loggerV1, producer)
+	clientv3Client := ioc.InitEtcd()
+	interactiveServiceClient := ioc.InitIntrGRPCClientV1(clientv3Client)
 	rankingRedisCache := cache.NewRedisRankingCache(cmdable)
 	rankingLocalCache := cache.NewRankingLocalCache()
 	rankingRepository := repository.NewCachedRankingRepository(rankingRedisCache, rankingLocalCache)
-	clientv3Client := ioc.InitEtcd()
-	interactiveServiceClient := ioc.InitIntrGRPCClientV1(clientv3Client)
 	followServiceClient := ioc.InitFollowGRPCClient(clientv3Client)
-	commentServiceClient := ioc.InitCommentGRPCClient(clientv3Client)
-	searchServiceClient := ioc.InitSearchGRPCClient(clientv3Client)
 	rewardServiceClient := ioc.InitRewardGRPCClient(clientv3Client)
-	feedServiceClient := ioc.InitFeedGRPCClient(clientv3Client)
-	tagServiceClient := ioc.InitTagGRPCClient(clientv3Client)
-	feedProducer := feedevt.NewKafkaFeedProducer(syncProducer)
-	articleHandler := web.NewArticleHandler(articleService, interactiveServiceClient, loggerV1, rankingRepository, followServiceClient, rewardServiceClient)
-	articleHandler.SetFeedProducer(feedProducer)
-	seenStore := cache.NewRedisRecommendSeenStore(cmdable)
-	articleHandler.SetSeenStore(seenStore)
+	feedProducer := feed.NewKafkaFeedProducer(syncProducer)
+	recommendSeenStore := cache.NewRedisRecommendSeenStore(cmdable)
+	articleHandler := ioc.InitArticleHandler(articleService, interactiveServiceClient, loggerV1, rankingRepository, followServiceClient, rewardServiceClient, feedProducer, recommendSeenStore)
+	commentServiceClient := ioc.InitCommentGRPCClient(clientv3Client)
 	commentHandler := web.NewCommentHandler(commentServiceClient, userService)
+	searchServiceClient := ioc.InitSearchGRPCClient(clientv3Client)
 	searchHandler := web.NewSearchHandler(searchServiceClient)
 	aiNewsDigestHandler := web.NewAiNewsDigestHandler(db)
-	feedHandler := web.NewFeedHandler(feedServiceClient, followServiceClient, articleService, userService, interactiveServiceClient, loggerV1)
+	feedSvcClient := ioc.InitFeedGRPCClient(clientv3Client)
+	feedHandler := web.NewFeedHandler(feedSvcClient, followServiceClient, articleService, userService, interactiveServiceClient, loggerV1)
+	tagServiceClient := ioc.InitTagGRPCClient(clientv3Client)
 	authorTagHandler := web.NewAuthorTagHandler(tagServiceClient, userService, articleService, followServiceClient, interactiveServiceClient, loggerV1)
-	engine := ioc.InitWebServer(v, userHandler, oAuth2WechatHandler, articleHandler, commentHandler, searchHandler, aiNewsDigestHandler, feedHandler, authorTagHandler)
+	rewardHandler := web.NewRewardHandler(rewardServiceClient)
+	engine := ioc.InitWebServer(v, userHandler, oAuth2WechatHandler, articleHandler, commentHandler, searchHandler, aiNewsDigestHandler, feedHandler, authorTagHandler, rewardHandler)
 	v2 := ioc.NewConsumers()
 	rankingService := service.NewBatchRankingService(articleService, rankingRepository, interactiveServiceClient)
 	rlockClient := ioc.InitRLockClient(cmdable)
 	rankingJob := ioc.InitRankingJob(rankingService, rlockClient, loggerV1)
-	articleWithdrawCleanupJob := ioc.InitArticleWithdrawCleanupJob(db, loggerV1)
-	aiNewsDigestJob := ioc.InitAINewsDigestJob(db, loggerV1)
+	articleWithdrawCleanupJob := ioc.InitArticleWithdrawCleanupJob(db, rlockClient, loggerV1)
+	aiNewsDigestJob := ioc.InitAINewsDigestJob(db, rlockClient, loggerV1)
 	cron := ioc.InitJobs(loggerV1, rankingJob, articleWithdrawCleanupJob, aiNewsDigestJob)
 	app := &App{
 		web:       engine,
@@ -89,6 +90,8 @@ func InitWebServer() *App {
 	}
 	return app
 }
+
+// wire.go:
 
 var rankingServiceSet = wire.NewSet(repository.NewCachedRankingRepository, cache.NewRedisRankingCache, cache.NewRankingLocalCache, service.NewBatchRankingService)
 

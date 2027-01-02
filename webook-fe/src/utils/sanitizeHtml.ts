@@ -49,22 +49,56 @@ function isSafeImgSrc(raw: string): boolean {
     return SAFE_DATA_IMAGE_PREFIXES.some((p) => val.startsWith(p));
 }
 
+const ALLOWED_CSS_PROPS = new Set([
+    'color',
+    'background-color',
+    'text-align',
+    'font-size',
+    'font-weight',
+    'font-style',
+    'text-decoration',
+    'line-height',
+    'margin',
+    'padding',
+]);
+
 function cleanStyle(raw: string): string {
-    const lower = raw.toLowerCase();
-    if (lower.includes('expression') || lower.includes('javascript:') || lower.includes('url(')) {
-        return '';
+    const parts = raw.split(';');
+    const safe: string[] = [];
+    for (const part of parts) {
+        const idx = part.indexOf(':');
+        if (idx <= 0) continue;
+        const prop = part.slice(0, idx).trim().toLowerCase();
+        const val = part.slice(idx + 1).trim();
+        if (!ALLOWED_CSS_PROPS.has(prop) || !val) continue;
+        const valLower = val.toLowerCase();
+        if (
+            valLower.includes('expression') ||
+            valLower.includes('javascript:') ||
+            valLower.includes('url(') ||
+            /[\\<>"']/.test(val)
+        ) {
+            continue;
+        }
+        safe.push(`${prop}: ${val}`);
     }
-    return raw;
+    return safe.join('; ');
+}
+
+function escapeHtml(raw: string): string {
+    return raw
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 export function sanitizeRichHtml(dirty?: string | null): string {
     if (!dirty) return '';
     if (typeof window === 'undefined' || typeof DOMParser === 'undefined') {
-        // SSR 阶段兜底转义，客户端挂载后由 DOMParser 精细清洗
-        return dirty
-            .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-            .replace(/on\w+\s*=\s*(['"]).*?\1/gi, '')
-            .replace(/javascript\s*:/gi, '');
+        // SSR 阶段全量 HTML 实体转义，客户端挂载后由 DOMParser 精细白名单清洗
+        return escapeHtml(dirty);
     }
 
     const parser = new DOMParser();

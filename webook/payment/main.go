@@ -8,6 +8,13 @@ import (
 func main() {
 	initViperV2Watch()
 	app := InitApp()
+	if app.Cron != nil {
+		app.Cron.Start()
+		defer func() {
+			ctx := app.Cron.Stop()
+			<-ctx.Done()
+		}()
+	}
 	go func() {
 		err := app.GRPCServer.Serve()
 		panic(err)

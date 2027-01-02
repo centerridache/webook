@@ -1,6 +1,5 @@
 import { EditOutlined, EyeOutlined, PlusOutlined, FileTextOutlined } from '@ant-design/icons';
-import { ProList } from '@ant-design/pro-components';
-import { Button, Tag, Empty, App, Popconfirm, Typography, Space } from 'antd';
+import { Button, Tag, Empty, App, Popconfirm, Typography, Space, List } from 'antd';
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import axios from '@/axios/axios';
@@ -11,7 +10,7 @@ import WebookLoader from '@/components/webook-loader';
 import { formatServerDateTimeForDisplay } from '@/utils/serverTime';
 
 interface ArticleItem {
-    id: bigint;
+    id: number;
     title: string;
     status: number;
     abstract: string;
@@ -39,6 +38,10 @@ const ArticleList = () => {
         axios
             .post('/articles/list', { offset: 0, limit: 100 })
             .then((res) => {
+                if (res.data?.code !== 0) {
+                    message.error(res.data?.msg || '获取文章列表失败');
+                    return;
+                }
                 const rows = (res.data?.data ?? []) as ArticleItem[];
                 setData(
                     rows.map((row) => ({
@@ -65,7 +68,7 @@ const ArticleList = () => {
     /** 仅自己可见，与后端 domain.ArticleStatusPrivate 一致 */
     const STATUS_PRIVATE = 3;
 
-    const withdraw = (id: bigint) => {
+    const withdraw = (id: number) => {
         axios
             .post('/articles/withdraw', { id: Number(id) })
             .then((res) => {
@@ -103,33 +106,41 @@ const ArticleList = () => {
                         <WebookLoader centered />
                     </div>
                 ) : null}
-                <ProList<ArticleItem>
-                    className="webook-article-pro-list"
-                    toolBarRender={() => [
-                        <Button
-                            key="new"
-                            type="primary"
-                            shape="round"
-                            size="large"
-                            icon={<PlusOutlined />}
-                            className="home-btn-write webook-article-list-new-btn"
-                            onClick={() => router.push('/articles/edit')}
-                        >
-                            写文章
-                        </Button>,
-                    ]}
+                <div className="webook-article-list-header">
+                    <Space align="center" size={10}>
+                        <span className="webook-article-list-header-label">我的文章</span>
+                        <Tag className="webook-article-list-count-tag" bordered={false}>
+                            {data.length} 篇
+                        </Tag>
+                    </Space>
+                    <Button
+                        type="primary"
+                        shape="round"
+                        size="large"
+                        icon={<PlusOutlined />}
+                        className="home-btn-write webook-article-list-new-btn"
+                        onClick={() => router.push('/articles/edit')}
+                    >
+                        写文章
+                    </Button>
+                </div>
+                <List<ArticleItem>
+                    className="webook-article-list"
                     itemLayout="vertical"
                     rowKey="id"
-                    headerTitle={
-                        <Space align="center" size={10}>
-                            <span className="webook-article-list-header-label">我的文章</span>
-                            <Tag className="webook-article-list-count-tag" bordered={false}>
-                                {data.length} 篇
-                            </Tag>
-                        </Space>
-                    }
+                    split={false}
                     loading={false}
                     dataSource={data}
+                    pagination={
+                        data.length > 10
+                            ? {
+                                  pageSize: 10,
+                                  hideOnSinglePage: true,
+                                  showSizeChanger: false,
+                                  style: { padding: '0 20px 20px', textAlign: 'right' },
+                              }
+                            : false
+                    }
                     locale={{
                         emptyText: (
                             <Empty
@@ -146,38 +157,31 @@ const ArticleList = () => {
                             />
                         ),
                     }}
-                    metas={{
-                        title: {
-                            dataIndex: 'title',
-                            render: (_, record) => {
-                                const s = statusMap[record.status];
-                                return (
-                                    <div className="webook-list-title-row">
-                                        <span
-                                            className="list-article-title"
-                                            role="link"
-                                            tabIndex={0}
-                                            onClick={() => router.push(`/articles/view?id=${record.id}`)}
-                                            onKeyDown={(e) => {
-                                                if (e.key === 'Enter' || e.key === ' ') {
-                                                    e.preventDefault();
-                                                    router.push(`/articles/view?id=${record.id}`);
-                                                }
-                                            }}
-                                        >
-                                            {record.title || '无标题'}
-                                        </span>
-                                        {s ? (
-                                            <Tag className="webook-article-status-tag" color={s.color}>
-                                                {s.label}
-                                            </Tag>
-                                        ) : null}
-                                    </div>
-                                );
-                            },
-                        },
-                        content: {
-                            render: (_, record) => (
+                    renderItem={(record) => {
+                        const s = statusMap[record.status];
+                        return (
+                            <List.Item key={record.id} className="webook-article-list-row">
+                                <div className="webook-list-title-row">
+                                    <span
+                                        className="list-article-title"
+                                        role="link"
+                                        tabIndex={0}
+                                        onClick={() => router.push(`/articles/view?id=${record.id}`)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                router.push(`/articles/view?id=${record.id}`);
+                                            }
+                                        }}
+                                    >
+                                        {record.title || '无标题'}
+                                    </span>
+                                    {s ? (
+                                        <Tag className="webook-article-status-tag" color={s.color}>
+                                            {s.label}
+                                        </Tag>
+                                    ) : null}
+                                </div>
                                 <div className="webook-article-list-body">
                                     {record.ctime || record.utime ? (
                                         <Typography.Paragraph
@@ -194,17 +198,13 @@ const ArticleList = () => {
                                         {stripHtmlToText(record.abstract) || '暂无摘要'}
                                     </div>
                                 </div>
-                            ),
-                        },
-                        actions: {
-                            render: (_, row) => (
-                                <Space size={10} wrap className="webook-article-list-actions">
+                                <Space size={10} wrap className="webook-article-list-actions" style={{ marginTop: 14 }}>
                                     <Button
                                         type="default"
                                         shape="round"
                                         icon={<EyeOutlined />}
                                         className="webook-article-list-action-btn"
-                                        onClick={() => router.push(`/articles/view?id=${row.id}`)}
+                                        onClick={() => router.push(`/articles/view?id=${record.id}`)}
                                     >
                                         预览
                                     </Button>
@@ -214,18 +214,18 @@ const ArticleList = () => {
                                         ghost
                                         icon={<EditOutlined />}
                                         className="list-article-edit-btn webook-article-list-action-btn"
-                                        onClick={() => router.push(`/articles/edit?id=${row.id}`)}
+                                        onClick={() => router.push(`/articles/edit?id=${record.id}`)}
                                     >
                                         编辑
                                     </Button>
-                                    {row.status === 2 ? (
+                                    {record.status === 2 ? (
                                         <Popconfirm
                                             key="withdraw"
                                             title="确定撤回这篇文章吗？"
                                             description="撤回后变为「仅自己可见」，读者将无法从公开入口访问。"
                                             okText="撤回"
                                             cancelText="取消"
-                                            onConfirm={() => withdraw(row.id)}
+                                            onConfirm={() => withdraw(record.id)}
                                         >
                                             <Button shape="round" danger className="webook-article-list-action-btn">
                                                 撤回
@@ -233,8 +233,8 @@ const ArticleList = () => {
                                         </Popconfirm>
                                     ) : null}
                                 </Space>
-                            ),
-                        },
+                            </List.Item>
+                        );
                     }}
                 />
             </div>

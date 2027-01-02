@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button, Form, Input, App, Modal } from 'antd';
 import {
     MailOutlined,
@@ -37,17 +37,34 @@ const SignupForm: React.FC = () => {
     const [pwdModalOpen, setPwdModalOpen] = useState(false);
     const [pwdSubmitting, setPwdSubmitting] = useState(false);
     const [pwdForm] = Form.useForm();
+    const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (countdownTimerRef.current) {
+                clearInterval(countdownTimerRef.current);
+                countdownTimerRef.current = null;
+            }
+        };
+    }, []);
 
     const onAccountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         setMode(detectMode(e.target.value));
     };
 
     const startCountdown = () => {
+        if (countdownTimerRef.current) {
+            clearInterval(countdownTimerRef.current);
+            countdownTimerRef.current = null;
+        }
         setCountdown(60);
-        const t = setInterval(() => {
+        countdownTimerRef.current = setInterval(() => {
             setCountdown((prev) => {
                 if (prev <= 1) {
-                    clearInterval(t);
+                    if (countdownTimerRef.current) {
+                        clearInterval(countdownTimerRef.current);
+                        countdownTimerRef.current = null;
+                    }
                     return 0;
                 }
                 return prev - 1;

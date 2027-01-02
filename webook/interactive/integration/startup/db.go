@@ -7,14 +7,11 @@ import (
 	"time"
 
 	"github.com/webook-project/webook/webook/interactive/repository/dao"
-	"go.mongodb.org/mongo-driver/mongo"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
 var db *gorm.DB
-
-var mongoDB *mongo.Database
 
 // InitTestDB 测试的话，不用控制并发。等遇到了并发问题再说
 func InitTestDB() *gorm.DB {

@@ -28,7 +28,7 @@ func InitRankingJob(svc service.RankingService,
 	return job.NewRankingJob(svc, rlockClient, l, time.Second*30)
 }
 
-func InitArticleWithdrawCleanupJob(db *gorm.DB, l logger.LoggerV1) *job.ArticleWithdrawCleanupJob {
+func InitArticleWithdrawCleanupJob(db *gorm.DB, rlockClient *rlock.Client, l logger.LoggerV1) *job.ArticleWithdrawCleanupJob {
 	retentionDays := viper.GetInt("jobs.article_withdraw_cleanup.retention_days")
 	if retentionDays <= 0 {
 		retentionDays = 7
@@ -37,11 +37,15 @@ func InitArticleWithdrawCleanupJob(db *gorm.DB, l logger.LoggerV1) *job.ArticleW
 	if batchSize <= 0 {
 		batchSize = 200
 	}
-	return job.NewArticleWithdrawCleanupJob(db, l, retentionDays, batchSize)
+	j := job.NewArticleWithdrawCleanupJob(db, l, retentionDays, batchSize)
+	j.SetLockClient(rlockClient)
+	return j
 }
 
-func InitAINewsDigestJob(db *gorm.DB, l logger.LoggerV1) *job.AINewsDigestJob {
-	return job.NewAINewsDigestJob(db, l)
+func InitAINewsDigestJob(db *gorm.DB, rlockClient *rlock.Client, l logger.LoggerV1) *job.AINewsDigestJob {
+	j := job.NewAINewsDigestJob(db, l)
+	j.SetLockClient(rlockClient)
+	return j
 }
 
 func InitJobs(l logger.LoggerV1, rankingJob *job.RankingJob, cleanupJob *job.ArticleWithdrawCleanupJob, aiNewsJob *job.AINewsDigestJob) *cron.Cron {

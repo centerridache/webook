@@ -3,9 +3,30 @@
    Warm paper · serif headlines · teal write · burgundy brand
    ═══════════════════════════════════════════════════════════════ */
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
+}
+
+button,
+input,
+optgroup,
+select,
+textarea {
+  font-family: inherit;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
 
 :root {
   --wb-bg: #f3efe8;
@@ -35,10 +56,6 @@
   --wb-font-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
   --wb-ease: cubic-bezier(0.4, 0, 0.2, 1);
 }
-
-* { box-sizing: border-box; }
-
-html { scroll-behavior: smooth; }
 
 body {
   margin: 0;
@@ -1193,8 +1210,31 @@ body {
   background: rgba(255, 252, 247, 0.9);
 }
 
-.webook-article-pro-list.ant-pro-list .ant-pro-list-row {
-  margin: 12px 16px;
+.webook-article-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+}
+
+.webook-article-list-header-label {
+  font-family: var(--wb-font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--wb-ink);
+}
+
+.webook-article-list .ant-list-items {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.webook-article-list .webook-article-list-row.ant-list-item {
   padding: 20px !important;
   border-radius: var(--wb-radius-lg);
   border: 1px solid var(--wb-border);
@@ -1202,9 +1242,26 @@ body {
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 
-.webook-article-pro-list.ant-pro-list .ant-pro-list-row:hover {
+.webook-article-list .webook-article-list-row.ant-list-item:hover {
   border-color: var(--wb-brand);
   box-shadow: var(--wb-shadow-sm);
+}
+
+.webook-list-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.webook-article-list-empty {
+  padding: 40px 16px;
+}
+
+.webook-article-list-empty__icon {
+  font-size: 40px;
+  color: var(--wb-muted);
 }
 
 .list-article-title {

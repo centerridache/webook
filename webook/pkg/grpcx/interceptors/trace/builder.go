@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/webook-project/webook/webook/pkg/grpcx/interceptors"
-	"github.com/go-kratos/kratos/v2/errors"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -13,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type InterceptorBuilder struct {
@@ -49,8 +49,8 @@ func (b *InterceptorBuilder) BuildClient() grpc.UnaryClientInterceptor {
 		defer func() {
 			if err != nil {
 				span.RecordError(err)
-				if e := errors.FromError(err); e != nil {
-					span.SetAttributes(semconv.RPCGRPCStatusCodeKey.Int64(int64(e.Code)))
+				if s, ok := status.FromError(err); ok {
+					span.SetAttributes(semconv.RPCGRPCStatusCodeKey.Int64(int64(s.Code())))
 				}
 				span.SetStatus(codes.Error, err.Error())
 			} else {

@@ -12,13 +12,6 @@ if (typeof window !== 'undefined') {
     Spin.setDefaultIndicator(<WebookLoader compact />);
 }
 
-// @ant-design/pro-components 内部使用了 useLayoutEffect，在 Next.js SSR
-// 阶段无法执行并会产生警告。SSR 时将 React.useLayoutEffect 替换为
-// useEffect（仅在浏览器端恢复），这是 React 官方推荐的消除该警告的方式。
-if (typeof window === 'undefined') {
-    React.useLayoutEffect = React.useEffect;
-}
-
 export default function WeBookApp({ Component, pageProps }: AppProps) {
     return (
         <ConfigProvider

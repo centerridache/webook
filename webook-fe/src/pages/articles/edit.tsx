@@ -107,7 +107,7 @@ function Page() {
                 }
                 if (res.data?.code === 0) {
                     const savedId = Number(res.data?.data || payload.id || 0);
-                    if (savedId > 0 && selectedTagIds.length > 0) {
+                    if (savedId > 0) {
                         await syncArticleTags(savedId);
                     }
                     message.success('已保存');
@@ -176,27 +176,46 @@ function Page() {
         if (!artID) {
             return;
         }
+        let cancelled = false;
         setPageLoading(true);
         axios
             .get(`/articles/detail/${artID}`)
             .then((res) => res.data)
             .then((body) => {
+                if (cancelled) return;
+                if (body?.code !== 0 || !body?.data) {
+                    message.error(body?.msg || '加载文章失败');
+                    return;
+                }
                 const d = body.data;
                 form.setFieldsValue(d);
-                setHtml(d.content);
+                setHtml(d.content ?? '');
             })
-            .catch(() => message.error('加载文章失败'))
-            .finally(() => setPageLoading(false));
+            .catch(() => {
+                if (!cancelled) {
+                    message.error('加载文章失败');
+                }
+            })
+            .finally(() => {
+                if (!cancelled) {
+                    setPageLoading(false);
+                }
+            });
 
         axios
             .post('/tags/biz', { biz: 'article', biz_id: parseInt(artID, 10) })
             .then((res) => {
+                if (cancelled) return;
                 if (res.data?.code === 0 && Array.isArray(res.data?.data)) {
                     const attached = res.data.data as TagOption[];
                     setSelectedTagIds(attached.map((t) => t.id));
                 }
             })
             .catch(() => {});
+
+        return () => {
+            cancelled = true;
+        };
     }, [form, artID, message]);
 
     return (

@@ -14,6 +14,11 @@ func main() {
 	defer shutdown(context.Background())
 
 	app := Init()
+	for _, c := range app.Consumers {
+		if err := c.Start(); err != nil {
+			panic(err)
+		}
+	}
 	if err := app.GRPCServer.Serve(); err != nil {
 		panic(err)
 	}

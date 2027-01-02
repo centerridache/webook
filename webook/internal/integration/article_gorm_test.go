@@ -430,3 +430,9 @@ func (s *ArticleGORMHandlerTestSuite) TestArticle_Publish() {
 func TestGORMArticle(t *testing.T) {
 	suite.Run(t, new(ArticleGORMHandlerTestSuite))
 }
+
+type Article struct {
+	Id      int64  `json:"id"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+}

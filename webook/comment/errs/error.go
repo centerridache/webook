@@ -1,9 +1,12 @@
 package errs
 
-import "github.com/pkg/errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var ParamErr = errors.New("参数错误")
 
 func NewParamErr(val string) error {
-	return errors.Wrap(ParamErr, val)
+	return fmt.Errorf("%s: %w", val, ParamErr)
 }

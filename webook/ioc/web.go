@@ -10,6 +10,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/viper"
+	followv1 "github.com/webook-project/webook/webook/api/proto/gen/follow/v1"
+	intrv1 "github.com/webook-project/webook/webook/api/proto/gen/intr/v1"
+	rewardv1 "github.com/webook-project/webook/webook/api/proto/gen/reward/v1"
+	feedevt "github.com/webook-project/webook/webook/internal/events/feed"
+	userevt "github.com/webook-project/webook/webook/internal/events/user"
+	"github.com/webook-project/webook/webook/internal/repository"
+	"github.com/webook-project/webook/webook/internal/repository/cache"
+	"github.com/webook-project/webook/webook/internal/service"
 	"github.com/webook-project/webook/webook/internal/web"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	"github.com/webook-project/webook/webook/internal/web/middleware"
@@ -21,6 +29,34 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 )
 
+func InitArticleHandler(
+	svc service.ArticleService,
+	intrSvc intrv1.InteractiveServiceClient,
+	l logger2.LoggerV1,
+	rankingRepo repository.RankingRepository,
+	followSvc followv1.FollowServiceClient,
+	rewardSvc rewardv1.RewardServiceClient,
+	feedProducer feedevt.Producer,
+	seenStore cache.RecommendSeenStore,
+) *web.ArticleHandler {
+	h := web.NewArticleHandler(svc, intrSvc, l, rankingRepo, followSvc, rewardSvc)
+	h.SetFeedProducer(feedProducer)
+	h.SetSeenStore(seenStore)
+	return h
+}
+
+func InitUserService(
+	repo repository.UserRepository,
+	l logger2.LoggerV1,
+	producer userevt.Producer,
+) service.UserService {
+	svc := service.NewUserService(repo, l)
+	if s, ok := svc.(*service.UserServiceStruct); ok && producer != nil {
+		s.SetSearchSyncProducer(producer)
+	}
+	return svc
+}
+
 func InitWebServer(
 	mdls []gin.HandlerFunc,
 	userHdl *web.UserHandler,
@@ -31,6 +67,7 @@ func InitWebServer(
 	aiNewsHdl *web.AiNewsDigestHandler,
 	feedHdl *web.FeedHandler,
 	authorTagHdl *web.AuthorTagHandler,
+	rewardHdl *web.RewardHandler,
 ) *gin.Engine {
 	if strings.EqualFold(strings.TrimSpace(viper.GetString("app.env")), "prod") {
 		gin.SetMode(gin.ReleaseMode)
@@ -61,6 +98,9 @@ func InitWebServer(
 	}
 	if authorTagHdl != nil {
 		authorTagHdl.RegisterRoutes(server)
+	}
+	if rewardHdl != nil {
+		rewardHdl.RegisterRoutes(server)
 	}
 	oauth2WechatHandler.RegisterRoutes(server)
 	if viper.GetBool("web.enable_debug_routes") {

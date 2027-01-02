@@ -29,6 +29,8 @@ func InitApp() *wego.App {
 		web.NewWechatHandler,
 		ioc.InitGinServer,
 		ioc.InitLogger,
-		wire.Struct(new(wego.App), "WebServer", "GRPCServer"))
+		ioc.InitSyncWechatOrderJob,
+		ioc.InitJobs,
+		wire.Struct(new(wego.App), "WebServer", "GRPCServer", "Cron"))
 	return new(wego.App)
 }

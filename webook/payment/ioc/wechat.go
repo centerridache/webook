@@ -52,7 +52,8 @@ func InitWechatNativeService(
 	}, repo, producer, l, cfg.AppID, cfg.MchID)
 }
 
-func InitWechatNotifyHandler(cfg WechatConfig) *notify.Handler {
+// InitWechatNotifyHandler 显式依赖 *core.Client，确保 Wire 先执行 InitWechatClient 注册商户证书下载器。
+func InitWechatNotifyHandler(_ *core.Client, cfg WechatConfig) *notify.Handler {
 	certificateVisitor := downloader.MgrInstance().GetCertificateVisitor(cfg.MchID)
 	// 3. 使用apiv3 key、证书访问器初始化 `notify.Handler`
 	handler, err := notify.NewRSANotifyHandler(cfg.MchKey,

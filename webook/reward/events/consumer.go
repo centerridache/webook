@@ -41,6 +41,18 @@ type PaymentEventConsumer struct {
 	svc    service.RewardService
 }
 
+func NewPaymentEventConsumer(
+	client sarama.Client,
+	l logger.LoggerV1,
+	svc service.RewardService,
+) *PaymentEventConsumer {
+	return &PaymentEventConsumer{
+		client: client,
+		l:      l,
+		svc:    svc,
+	}
+}
+
 // Start 这边就是自己启动 goroutine 了
 func (r *PaymentEventConsumer) Start() error {
 	cg, err := sarama.NewConsumerGroupFromClient("reward",

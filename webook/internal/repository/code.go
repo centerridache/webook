@@ -2,16 +2,11 @@
 
 import (
 	"context"
-	_ "embed"
 
 	"github.com/webook-project/webook/webook/internal/repository/cache"
 )
 
 var (
-	//go:embed lua/set_code.lua
-	luaSetCode string
-	//go:embed lua/verify_code.lua
-	luaVerifyCode             string
 	ErrCodeSendTooMany        = cache.ErrCodeSendTooMany
 	ErrUnknownForCode         = cache.ErrUnknownForCode
 	ErrCodeVerifyTooManyTimes = cache.ErrCodeVerifyTooManyTimes

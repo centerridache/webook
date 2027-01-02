@@ -3,12 +3,10 @@ package web
 import (
 	"errors"
 	"github.com/webook-project/webook/webook/internal/domain"
-	"github.com/webook-project/webook/webook/internal/errs"
 	"github.com/webook-project/webook/webook/internal/repository"
 	"github.com/webook-project/webook/webook/internal/service"
 	ijwt "github.com/webook-project/webook/webook/internal/web/jwt"
 	regexp "github.com/dlclark/regexp2"
-	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/trace"
@@ -62,12 +60,6 @@ func NewUserHandler(svc service.UserService,
 		Handler:     jwtHdl,
 		cmd:         rdb,
 	}
-}
-
-func (u *UserHandler) RegisterRoutesV1(ug *gin.RouterGroup) {
-	ug.GET("/profile", u.Profile)
-	ug.POST("/login", u.Login)
-	ug.POST("/edit", u.Edit)
 }
 
 func (u *UserHandler) RegisterRoutes(server *gin.Engine) {
@@ -573,67 +565,6 @@ func (u *UserHandler) LoginJWT(ctx *gin.Context) {
 	return
 }
 
-func (u *UserHandler) Login(ctx *gin.Context) {
-	type LoginReq struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-	}
-
-	var req LoginReq
-	if err := ctx.Bind(&req); err != nil {
-		return
-	}
-	user, err := u.svc.Login(ctx, req.Email, req.Password)
-	if err == service.ErrInvalidUserOrPassword {
-		ctx.JSON(http.StatusOK, Result{
-			Code: errs.UserInvalidOrPassword,
-			Msg:  "用户不存在或者密码错误",
-		})
-		return
-	}
-	if err != nil {
-		ctx.String(http.StatusOK, "系统错误")
-		return
-	}
-
-	// 步骤2
-	// 在这里登录成功了
-	// 设置 session
-	sess := sessions.Default(ctx)
-	// 我可以随便设置值了
-	// 你要放在 session 里面的值
-	sess.Set("userId", user.Id)
-	sess.Options(sessions.Options{
-		Secure:   true,
-		HttpOnly: true,
-		// 一分钟过期
-		MaxAge: 60,
-	})
-	sess.Save()
-	ctx.String(http.StatusOK, "登录成功")
-	return
-}
-
-//func (u *UserHandler) Do(fn func(ctx *gin.Context) (any, error)) {
-//	data, err := fn(ctx)
-//	if err != nil {
-// 在这里打日志
-//	}
-//}
-
-func (u *UserHandler) Logout(ctx *gin.Context) {
-	sess := sessions.Default(ctx)
-	// 我可以随便设置值了
-	// 你要放在 session 里面的值
-	sess.Options(sessions.Options{
-		//Secure: true,
-		//HttpOnly: true,
-		MaxAge: -1,
-	})
-	sess.Save()
-	ctx.String(http.StatusOK, "退出登录成功")
-}
-
 func (u *UserHandler) Edit(ctx *gin.Context) {
 	type EditReq struct {
 		Nickname string `json:"nickname"`
@@ -734,8 +665,4 @@ func (u *UserHandler) ProfileJWT(ctx *gin.Context) {
 			"aboutMe":  user.AboutMe,
 		},
 	})
-}
-
-func (u *UserHandler) Profile(ctx *gin.Context) {
-	ctx.String(http.StatusOK, "这是你的 Profile")
 }

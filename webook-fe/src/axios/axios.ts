@@ -25,27 +25,44 @@ function getOrCreateVisitorId(): string {
     return vid;
 }
 
-let isRefreshing = false;
-let pendingRequests: Array<(token: string) => void> = [];
+interface PendingRequest {
+    resolve: (token: string) => void;
+    reject: (err: unknown) => void;
+}
 
-const subscribeTokenRefresh = (cb: (token: string) => void) => {
-    pendingRequests.push(cb);
+let isRefreshing = false;
+let pendingRequests: PendingRequest[] = [];
+
+const subscribeTokenRefresh = (
+    resolve: (token: string) => void,
+    reject: (err: unknown) => void,
+) => {
+    pendingRequests.push({ resolve, reject });
 };
 
 const onRefreshed = (token: string) => {
-    pendingRequests.forEach((cb) => cb(token));
+    const queue = pendingRequests;
     pendingRequests = [];
+    queue.forEach(({ resolve }) => resolve(token));
+};
+
+const onRefreshFailed = (err: unknown) => {
+    const queue = pendingRequests;
+    pendingRequests = [];
+    queue.forEach(({ reject }) => reject(err));
 };
 
 instance.interceptors.response.use(
     function (resp) {
-        const newToken = resp.headers["x-jwt-token"];
-        const newRefreshToken = resp.headers["x-refresh-token"];
-        if (newToken) {
-            localStorage.setItem("token", newToken);
-        }
-        if (newRefreshToken) {
-            localStorage.setItem("refresh_token", newRefreshToken);
+        if (typeof window !== "undefined") {
+            const newToken = resp.headers["x-jwt-token"];
+            const newRefreshToken = resp.headers["x-refresh-token"];
+            if (newToken) {
+                localStorage.setItem("token", newToken);
+            }
+            if (newRefreshToken) {
+                localStorage.setItem("refresh_token", newRefreshToken);
+            }
         }
         return resp;
     },
@@ -63,12 +80,18 @@ instance.interceptors.response.use(
                 return Promise.reject(err);
             }
             if (isRefreshing) {
-                return new Promise((resolve) => {
-                    subscribeTokenRefresh((token: string) => {
-                        originalRequest._retry = true;
-                        originalRequest.headers.Authorization = "Bearer " + token;
-                        resolve(instance(originalRequest));
-                    });
+                return new Promise((resolve, reject) => {
+                    subscribeTokenRefresh(
+                        (token: string) => {
+                            originalRequest._retry = true;
+                            originalRequest.headers = originalRequest.headers || {};
+                            originalRequest.headers.Authorization = "Bearer " + token;
+                            resolve(instance(originalRequest));
+                        },
+                        (refreshErr) => {
+                            reject(refreshErr);
+                        },
+                    );
                 });
             }
             originalRequest._retry = true;
@@ -76,19 +99,22 @@ instance.interceptors.response.use(
             return instance
                 .post("/users/refresh_token")
                 .then((resp) => {
-                    const token =
-                        resp.headers["x-jwt-token"] || localStorage.getItem("token") || "";
-                    if (!token) {
+                    const token = resp.headers["x-jwt-token"];
+                    if (!token || typeof token !== "string") {
                         throw new Error("refresh token failed");
                     }
                     onRefreshed(token);
+                    originalRequest.headers = originalRequest.headers || {};
                     originalRequest.headers.Authorization = "Bearer " + token;
                     return instance(originalRequest);
                 })
                 .catch((refreshErr) => {
-                    localStorage.removeItem("token");
-                    localStorage.removeItem("refresh_token");
-                    window.location.href = "/users/login";
+                    onRefreshFailed(refreshErr);
+                    if (typeof window !== "undefined") {
+                        localStorage.removeItem("token");
+                        localStorage.removeItem("refresh_token");
+                        window.location.href = "/users/login";
+                    }
                     return Promise.reject(refreshErr);
                 })
                 .finally(() => {
@@ -104,6 +130,9 @@ instance.interceptors.request.use(
         const vid = getOrCreateVisitorId();
         if (vid) {
             req.headers["X-Visitor-Id"] = vid;
+        }
+        if (typeof window === "undefined") {
+            return req;
         }
         const url = req.url || "";
         if (url.includes("/users/refresh_token")) {

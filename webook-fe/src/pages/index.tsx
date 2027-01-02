@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Empty, Space } from 'antd';
 import {
     ArrowRightOutlined,
@@ -82,6 +82,7 @@ const HomePage = () => {
     const [feedCursor, setFeedCursor] = useState<number>(0);
     const [feedHasMore, setFeedHasMore] = useState(false);
     const [followeeCount, setFolloweeCount] = useState<number>(0);
+    const feedReqSeqRef = useRef(0);
 
     // 站外 AI 速递状态
     const [digestLoading, setDigestLoading] = useState(false);
@@ -93,6 +94,10 @@ const HomePage = () => {
             return axios
                 .post('/articles/recommend', { offset: 0, limit: 12 })
                 .then((res) => {
+                    if (res.data?.code !== 0) {
+                        message.error(res.data?.msg || '加载推荐文章失败');
+                        return;
+                    }
                     const list = (res.data?.data ?? []) as ArticleItem[];
                     setArticles(
                         list.map((a) => ({
@@ -130,6 +135,7 @@ const HomePage = () => {
 
     const loadFeedStream = useCallback(
         async (mode: 'following' | 'notice', cursorTs: number, append: boolean) => {
+            const reqSeq = ++feedReqSeqRef.current;
             if (append) {
                 setFeedLoadingMore(true);
             } else {
@@ -142,6 +148,9 @@ const HomePage = () => {
                     limit: 15,
                     filter,
                 });
+                if (reqSeq !== feedReqSeqRef.current) {
+                    return;
+                }
                 if (res.data?.code && res.data.code !== 0) {
                     message.error(res.data.msg || '加载动态流失败');
                     return;
@@ -163,10 +172,15 @@ const HomePage = () => {
                 setFeedHasMore(Boolean(payload.has_more));
                 setFolloweeCount(payload.followee_count ?? 0);
             } catch {
+                if (reqSeq !== feedReqSeqRef.current) {
+                    return;
+                }
                 message.error('加载动态流失败，请确认 feed 与 follow 服务已启动');
             } finally {
-                setFeedLoading(false);
-                setFeedLoadingMore(false);
+                if (reqSeq === feedReqSeqRef.current) {
+                    setFeedLoading(false);
+                    setFeedLoadingMore(false);
+                }
             }
         },
         [message],
@@ -175,17 +189,25 @@ const HomePage = () => {
     const [isAnonymousFeed, setIsAnonymousFeed] = useState(false);
 
     const handleSwitchTab = (tab: FeedTabMode) => {
+        feedReqSeqRef.current += 1;
         setActiveTab(tab);
         if (tab === 'following' || tab === 'notice') {
             if (typeof window !== 'undefined' && !localStorage.getItem('token')) {
                 setIsAnonymousFeed(true);
                 setFeedItems([]);
+                setFeedHasMore(false);
+                setFeedLoading(false);
+                setFeedLoadingMore(false);
                 return;
             }
             setIsAnonymousFeed(false);
             setFeedItems([]);
             setFeedCursor(0);
+            setFeedHasMore(false);
             void loadFeedStream(tab, 0, false);
+        } else {
+            setFeedLoading(false);
+            setFeedLoadingMore(false);
         }
     };
 
@@ -194,7 +216,9 @@ const HomePage = () => {
     const hasDigest = digestLoading || (digest?.items?.length ?? 0) > 0;
 
     const openDigest = (url: string) => {
-        if (url) window.open(url, '_blank', 'noopener,noreferrer');
+        const trimmed = (url || '').trim();
+        if (!/^https?:\/\//i.test(trimmed)) return;
+        window.open(trimmed, '_blank', 'noopener,noreferrer');
     };
 
     return (

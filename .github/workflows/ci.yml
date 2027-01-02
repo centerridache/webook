@@ -40,12 +40,39 @@ jobs:
           go build -o /tmp/webook-bins/search ./webook/search
           go build -o /tmp/webook-bins/tag ./webook/tag
 
-      - name: Run Core Unit Tests
+      - name: Run Unit Tests
         run: |
-          go test -v ./webook/internal/web/...
-          go test -v ./webook/internal/service/...
-          go test -v ./webook/internal/repository/...
-          go test -v ./webook/pkg/logger/...
+          go test -v -count=1 \
+            ./webook/internal/events/... \
+            ./webook/internal/job/... \
+            ./webook/internal/repository/... \
+            ./webook/internal/service/... \
+            ./webook/internal/web/... \
+            ./webook/pkg/... \
+            ./webook/account/grpc/... \
+            ./webook/account/repository/... \
+            ./webook/account/service/... \
+            ./webook/comment/... \
+            ./webook/feed/grpc/... \
+            ./webook/feed/repository/... \
+            ./webook/feed/service/... \
+            ./webook/follow/grpc/... \
+            ./webook/follow/repository/... \
+            ./webook/interactive/events/... \
+            ./webook/interactive/repository/... \
+            ./webook/payment/grpc/... \
+            ./webook/payment/job/... \
+            ./webook/payment/repository/... \
+            ./webook/payment/service/... \
+            ./webook/payment/web/... \
+            ./webook/reward/events/... \
+            ./webook/reward/grpc/... \
+            ./webook/reward/repository/... \
+            ./webook/reward/service/... \
+            ./webook/search/grpc/... \
+            ./webook/search/repository/... \
+            ./webook/search/service/... \
+            ./webook/tag/repository/...
 
   frontend:
     name: Next.js Typecheck & Build

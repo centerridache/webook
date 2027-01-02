@@ -1,55 +1,81 @@
 import '@wangeditor/editor/dist/css/style.css' // 引入 css
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { Editor, Toolbar } from '@wangeditor/editor-for-react'
 import { IDomEditor, IEditorConfig, IToolbarConfig } from '@wangeditor/editor'
+import { App } from 'antd'
+import axios from '@/axios/axios'
 
 interface Props {
     html: any,
     setHtmlFn: any
 }
 
+const ALLOWED_IMAGE_TYPES = new Set([
+    'image/png',
+    'image/jpeg',
+    'image/gif',
+    'image/webp',
+])
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+function resolveUploadedImageUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim()
+    if (/^https?:\/\//i.test(trimmed)) {
+        return trimmed
+    }
+    const base = (axios.defaults.baseURL || '').replace(/\/+$/, '')
+    const path = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+    return `${base}${path}`
+}
+
 function WangEditor(props: Props) {
+    const { message } = App.useApp()
+    const messageRef = useRef(message)
+    useEffect(() => {
+        messageRef.current = message
+    }, [message])
+
     // editor 实例
-    const [editor, setEditor] = useState<IDomEditor | null>(null)   // TS 语法
-    // const [editor, setEditor] = useState(null)                   // JS 语法
+    const [editor, setEditor] = useState<IDomEditor | null>(null)
 
     // 编辑器内容
-    const {html, setHtmlFn} = props
+    const { html, setHtmlFn } = props
 
-
-    // 模拟 ajax 请求，异步设置 html
-    // useEffect(() => {
-    //     setTimeout(() => {
-    //         setHtml('<p>hello world</p>')
-    //     }, 1500)
-    // }, [])
-
-    // 无后端图床时隐藏视频上传，避免与图片相同的「未配置上传地址」报错
+    // 隐藏视频上传，避免未配置视频上传地址报错
     const toolbarConfig: Partial<IToolbarConfig> = {
         excludeKeys: ['group-video'],
     }
 
-    // 图片：未配置 server 时，大于 base64LimitSize 的文件会报错。
-    // 这里用 customUpload 走本地 Data URL 写入 HTML，保存/发表时随正文一起提交（适合演示与小图）。
-    // 生产环境更常见：选图 → 调接口或直传 OSS → 得到公网 URL → insertFn(url) → 正文里只存 URL。
     const editorConfig: Partial<IEditorConfig> = {
         placeholder: '请输入内容...',
         MENU_CONF: {
             uploadImage: {
-                maxFileSize: 8 * 1024 * 1024, // 8MB，避免误选超大图拖垮页面
+                maxFileSize: MAX_IMAGE_BYTES,
+                allowedFileTypes: Array.from(ALLOWED_IMAGE_TYPES),
                 async customUpload(file: File, insertFn: (url: string, alt: string, href: string) => void) {
-                    const reader = new FileReader()
-                    reader.onload = () => {
-                        const url = reader.result
-                        if (typeof url === 'string') {
+                    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+                        messageRef.current.error('仅支持 PNG、JPEG、GIF、WebP 格式图片')
+                        return
+                    }
+                    if (file.size > MAX_IMAGE_BYTES) {
+                        messageRef.current.error('图片大小不能超过 5MB')
+                        return
+                    }
+                    const formData = new FormData()
+                    formData.append('file', file)
+                    try {
+                        const res = await axios.post('/articles/upload_image', formData)
+                        const rawUrl = res.data?.data?.url
+                        if (res.data?.code === 0 && typeof rawUrl === 'string' && rawUrl.trim()) {
+                            const fullUrl = resolveUploadedImageUrl(rawUrl)
                             const alt = file.name.replace(/["<>]/g, '') || 'image'
-                            insertFn(url, alt, '')
+                            insertFn(fullUrl, alt, '')
+                            return
                         }
+                        messageRef.current.error(res.data?.msg || '图片上传失败')
+                    } catch {
+                        messageRef.current.error('图片上传失败，请稍后重试')
                     }
-                    reader.onerror = () => {
-                        console.error('图片读取失败')
-                    }
-                    reader.readAsDataURL(file)
                 },
             },
         },

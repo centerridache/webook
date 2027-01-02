@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App, Avatar, Button, Card, Divider, Empty, Space, Statistic, Tag, Typography } from 'antd';
 import {
     ArrowLeftOutlined,
@@ -55,7 +55,8 @@ const AuthorPublicPage: React.FC = () => {
     const { message } = App.useApp();
     const rawId = router.query.id;
     const authorIDStr = typeof rawId === 'string' ? rawId : Array.isArray(rawId) ? rawId[0] : undefined;
-    const authorID = authorIDStr ? parseInt(authorIDStr, 10) : 0;
+    const parsedAuthorID = authorIDStr ? parseInt(authorIDStr, 10) : 0;
+    const authorID = Number.isFinite(parsedAuthorID) && parsedAuthorID > 0 ? parsedAuthorID : 0;
 
     const [profileLoading, setProfileLoading] = useState(true);
     const [articlesLoading, setArticlesLoading] = useState(true);
@@ -64,15 +65,28 @@ const AuthorPublicPage: React.FC = () => {
     const [articles, setArticles] = useState<AuthorArticleItem[]>([]);
     const [total, setTotal] = useState<number>(0);
     const [followLoading, setFollowLoading] = useState(false);
+    const articlesReqSeqRef = useRef(0);
+    const prevAuthorIdRef = useRef<number>(authorID);
 
     useEffect(() => {
-        if (!authorID || authorID <= 0) {
+        if (!router.isReady) {
             return;
         }
+        if (!authorID || authorID <= 0) {
+            setProfile(null);
+            setArticles([]);
+            setTotal(0);
+            setProfileLoading(false);
+            setArticlesLoading(false);
+            return;
+        }
+        let cancelled = false;
         setProfileLoading(true);
+        setProfile(null);
         axios
             .get(`/authors/profile?id=${authorID}`)
             .then((res) => {
+                if (cancelled) return;
                 if (res.data?.code === 0 && res.data?.data) {
                     const p = res.data.data as AuthorProfile;
                     setProfile({
@@ -84,13 +98,25 @@ const AuthorPublicPage: React.FC = () => {
                     setProfile(null);
                 }
             })
-            .catch(() => setProfile(null))
-            .finally(() => setProfileLoading(false));
-    }, [authorID]);
+            .catch(() => {
+                if (!cancelled) {
+                    setProfile(null);
+                }
+            })
+            .finally(() => {
+                if (!cancelled) {
+                    setProfileLoading(false);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [router.isReady, authorID]);
 
     const loadArticles = useCallback(
         (uid: number, tagId: number) => {
             if (!uid || uid <= 0) return;
+            const reqSeq = ++articlesReqSeqRef.current;
             setArticlesLoading(true);
             axios
                 .post('/authors/articles', {
@@ -100,6 +126,13 @@ const AuthorPublicPage: React.FC = () => {
                     limit: 30,
                 })
                 .then((res) => {
+                    if (reqSeq !== articlesReqSeqRef.current) return;
+                    if (res.data?.code !== 0) {
+                        message.error(res.data?.msg || '加载创作者作品失败');
+                        setArticles([]);
+                        setTotal(0);
+                        return;
+                    }
                     const payload = res.data?.data;
                     const list = (payload?.items ?? []) as AuthorArticleItem[];
                     setArticles(
@@ -112,16 +145,39 @@ const AuthorPublicPage: React.FC = () => {
                     );
                     setTotal(payload?.total ?? list.length);
                 })
-                .catch(() => message.error('加载创作者作品失败'))
-                .finally(() => setArticlesLoading(false));
+                .catch(() => {
+                    if (reqSeq !== articlesReqSeqRef.current) return;
+                    message.error('加载创作者作品失败');
+                })
+                .finally(() => {
+                    if (reqSeq === articlesReqSeqRef.current) {
+                        setArticlesLoading(false);
+                    }
+                });
         },
         [message],
     );
 
     useEffect(() => {
-        if (!authorID || authorID <= 0) return;
+        if (!router.isReady) {
+            return;
+        }
+        if (prevAuthorIdRef.current !== authorID) {
+            prevAuthorIdRef.current = authorID;
+            if (selectedTagId !== 0) {
+                setSelectedTagId(0);
+                return;
+            }
+        }
+        if (!authorID || authorID <= 0) {
+            articlesReqSeqRef.current += 1;
+            setArticles([]);
+            setTotal(0);
+            setArticlesLoading(false);
+            return;
+        }
         loadArticles(authorID, selectedTagId);
-    }, [authorID, selectedTagId, loadArticles]);
+    }, [router.isReady, authorID, selectedTagId, loadArticles]);
 
     const toggleFollow = () => {
         if (!profile || profile.is_self) return;

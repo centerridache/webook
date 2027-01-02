@@ -19,10 +19,15 @@ type CommentVO = {
     parentComment?: CommentVO;
     /** 当前根评论下已加载的扁平回复列表（含多级，按 id 排序） */
     threadReplies?: CommentVO[];
+    /** 仅由 /comments/replies 返回推进的游标，绝不从 preview_replies 推导 */
+    repliesCursor?: number;
     threadExhausted?: boolean;
     ctime?: string;
     utime?: string;
 };
+
+const COMMENT_PAGE_SIZE = 50;
+const REPLY_PAGE_SIZE = 20;
 
 const COMMENT_AVATAR_HUES = [262, 221, 199, 168, 142, 12, 330] as const;
 
@@ -146,6 +151,7 @@ function normalizeCommentLeaf(raw: any): CommentVO {
               }
             : undefined,
         threadReplies: [],
+        repliesCursor: 0,
         threadExhausted: false,
     };
 }
@@ -157,6 +163,7 @@ function normalizeComment(raw: any): CommentVO {
         threadReplies: sortCommentsById(
             (raw?.replies ?? raw?.preview_replies ?? []).map((r: any) => normalizeCommentLeaf(r)),
         ),
+        repliesCursor: 0,
         threadExhausted: false,
     };
 }
@@ -171,25 +178,51 @@ function Page() {
     const [loading, setLoading] = useState(true);
     const [comments, setComments] = useState<CommentVO[]>([]);
     const [commentLoading, setCommentLoading] = useState(false);
+    const [commentsHasMore, setCommentsHasMore] = useState(false);
+    const [loadingMoreComments, setLoadingMoreComments] = useState(false);
     const [commentSubmitting, setCommentSubmitting] = useState(false);
+    const [likePending, setLikePending] = useState(false);
+    const [collectPending, setCollectPending] = useState(false);
+    const [followPending, setFollowPending] = useState(false);
     const [commentText, setCommentText] = useState('');
     const [replyTo, setReplyTo] = useState<CommentVO | null>(null);
     const commentsRef = useRef<CommentVO[]>([]);
+    const commentsReqSeqRef = useRef(0);
+    const likePendingRef = useRef(false);
+    const collectPendingRef = useRef(false);
+    const followPendingRef = useRef(false);
+    const loadingRepliesRef = useRef<Set<number>>(new Set());
     const rawId = router.query.id;
     const artID =
         typeof rawId === 'string' ? rawId : Array.isArray(rawId) ? rawId[0] : undefined;
+    const parsedArtId = artID ? parseInt(artID, 10) : 0;
 
     useEffect(() => {
-        if (!artID) return;
+        if (!router.isReady) return;
+        if (!artID || !Number.isFinite(parsedArtId) || parsedArtId <= 0) {
+            setData(undefined);
+            setArticleTags([]);
+            setLoading(false);
+            return;
+        }
+        let cancelled = false;
         setLoading(true);
-        axios.get(`/articles/pub/${artID}`)
+        setData(undefined);
+        setArticleTags([]);
+        axios.get(`/articles/pub/${parsedArtId}`)
             .then((res) => {
-                const art = normalizeArticle(res.data?.data);
+                if (cancelled) return;
+                if (res.data?.code !== 0 || !res.data?.data?.id) {
+                    setData(undefined);
+                    return;
+                }
+                const art = normalizeArticle(res.data.data);
                 setData(art);
                 if (art.id > 0) {
                     axios
                         .post('/tags/biz', { biz: 'article', biz_id: art.id, author_id: art.authorId })
                         .then((tr) => {
+                            if (cancelled) return;
                             if (tr.data?.code === 0 && Array.isArray(tr.data?.data)) {
                                 setArticleTags(tr.data.data);
                             }
@@ -197,29 +230,100 @@ function Page() {
                         .catch(() => {});
                 }
             })
-            .catch(() => messageRef.current.error('加载文章失败'))
-            .finally(() => setLoading(false));
-    }, [artID]);
+            .catch(() => {
+                if (cancelled) return;
+                setData(undefined);
+                messageRef.current.error('加载文章失败');
+            })
+            .finally(() => {
+                if (!cancelled) {
+                    setLoading(false);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [router.isReady, artID, parsedArtId]);
 
     const loadComments = useCallback(() => {
-        if (!artID) return;
+        if (!router.isReady) return;
+        if (!artID || !Number.isFinite(parsedArtId) || parsedArtId <= 0) {
+            commentsReqSeqRef.current += 1;
+            setComments([]);
+            setCommentsHasMore(false);
+            setCommentLoading(false);
+            return;
+        }
+        const reqSeq = ++commentsReqSeqRef.current;
         setCommentLoading(true);
         axios.post('/comments/list', {
             biz: 'article',
-            biz_id: parseInt(artID),
+            biz_id: parsedArtId,
             min_id: 0,
-            limit: 50,
+            limit: COMMENT_PAGE_SIZE,
         }).then((res) => {
-            const list = (res.data?.data ?? []).map((it: any) => ({
-                ...normalizeComment(it),
-                threadExhausted: false,
-            }));
+            if (reqSeq !== commentsReqSeqRef.current) return;
+            if (res.data?.code !== 0) {
+                messageRef.current.error(res.data?.msg || '加载评论失败');
+                return;
+            }
+            const list: CommentVO[] = (res.data?.data ?? []).map((it: any) => normalizeComment(it));
             setComments(list);
-        }).catch(() => messageRef.current.error('加载评论失败'))
-            .finally(() => setCommentLoading(false));
-    }, [artID]);
+            setCommentsHasMore(list.length >= COMMENT_PAGE_SIZE);
+        }).catch(() => {
+            if (reqSeq !== commentsReqSeqRef.current) return;
+            messageRef.current.error('加载评论失败');
+        }).finally(() => {
+            if (reqSeq === commentsReqSeqRef.current) {
+                setCommentLoading(false);
+            }
+        });
+    }, [router.isReady, artID, parsedArtId]);
+
+    const loadMoreComments = () => {
+        if (!artID || !Number.isFinite(parsedArtId) || parsedArtId <= 0) return;
+        if (loadingMoreComments || !commentsHasMore) return;
+        const cur = commentsRef.current;
+        if (cur.length === 0) return;
+        const minId = cur[cur.length - 1].id;
+        if (!minId || minId <= 0) return;
+
+        const reqSeq = commentsReqSeqRef.current;
+        setLoadingMoreComments(true);
+        axios.post('/comments/list', {
+            biz: 'article',
+            biz_id: parsedArtId,
+            min_id: minId,
+            limit: COMMENT_PAGE_SIZE,
+        }).then((res) => {
+            if (reqSeq !== commentsReqSeqRef.current) return;
+            if (res.data?.code !== 0) {
+                messageRef.current.error(res.data?.msg || '加载更多评论失败');
+                return;
+            }
+            const more: CommentVO[] = (res.data?.data ?? []).map((it: any) => normalizeComment(it));
+            setComments((prev) => {
+                const seen = new Set(prev.map((c) => c.id));
+                const appended = more.filter((c) => !seen.has(c.id));
+                return [...prev, ...appended];
+            });
+            setCommentsHasMore(more.length >= COMMENT_PAGE_SIZE);
+        }).catch(() => {
+            if (reqSeq !== commentsReqSeqRef.current) return;
+            messageRef.current.error('加载更多评论失败');
+        }).finally(() => {
+            if (reqSeq === commentsReqSeqRef.current) {
+                setLoadingMoreComments(false);
+            }
+        });
+    };
 
     useEffect(() => {
+        setReplyTo(null);
+        setComments([]);
+        setCommentsHasMore(false);
+        setLoadingMoreComments(false);
+        loadingRepliesRef.current.clear();
         loadComments();
     }, [artID, loadComments]);
 
@@ -237,81 +341,109 @@ function Page() {
     };
 
     const like = () => {
-        if (!data || !artID || !ensureLoggedInForAction()) return;
-        axios.post('/articles/pub/like', { id: parseInt(artID, 10), like: !data.liked })
+        if (!data || !parsedArtId || parsedArtId <= 0 || likePendingRef.current || !ensureLoggedInForAction()) return;
+        const nextLiked = !data.liked;
+        likePendingRef.current = true;
+        setLikePending(true);
+        axios.post('/articles/pub/like', { id: parsedArtId, like: nextLiked })
             .then((res) => {
                 if (res.data?.code === 0) {
                     setData((prev) => {
                         if (!prev) return prev;
                         return {
                             ...prev,
-                            liked: !prev.liked,
-                            likeCnt: prev.liked ? prev.likeCnt - 1 : prev.likeCnt + 1,
+                            liked: nextLiked,
+                            likeCnt: nextLiked ? prev.likeCnt + 1 : Math.max(prev.likeCnt - 1, 0),
                         };
                     });
+                    return;
                 }
+                messageRef.current.error(res.data?.msg || '操作失败');
             })
-            .catch(() => messageRef.current.error('操作失败'));
+            .catch(() => messageRef.current.error('操作失败'))
+            .finally(() => {
+                likePendingRef.current = false;
+                setLikePending(false);
+            });
     };
 
     const collect = () => {
-        if (!data || !artID || !ensureLoggedInForAction()) return;
-        const api = data.collected ? '/articles/pub/cancel_collect' : '/articles/pub/collect';
-        axios.post(api, { id: parseInt(artID, 10), cid: 0 })
+        if (!data || !parsedArtId || parsedArtId <= 0 || collectPendingRef.current || !ensureLoggedInForAction()) return;
+        const wasCollected = data.collected;
+        const api = wasCollected ? '/articles/pub/cancel_collect' : '/articles/pub/collect';
+        collectPendingRef.current = true;
+        setCollectPending(true);
+        axios.post(api, { id: parsedArtId, cid: 0 })
             .then((res) => {
                 if (res.data?.code === 0) {
                     setData((prev) => {
                         if (!prev) return prev;
                         return {
                             ...prev,
-                            collected: !prev.collected,
-                            collectCnt: prev.collected ? Math.max(prev.collectCnt - 1, 0) : prev.collectCnt + 1,
+                            collected: !wasCollected,
+                            collectCnt: wasCollected ? Math.max(prev.collectCnt - 1, 0) : prev.collectCnt + 1,
                         };
                     });
-                    messageRef.current.success(data.collected ? '已取消收藏' : '收藏成功');
+                    messageRef.current.success(wasCollected ? '已取消收藏' : '收藏成功');
+                    return;
                 }
+                messageRef.current.error(res.data?.msg || (wasCollected ? '取消收藏失败' : '收藏失败'));
             })
-            .catch(() => messageRef.current.error(data.collected ? '取消收藏失败' : '收藏失败'));
+            .catch(() => messageRef.current.error(wasCollected ? '取消收藏失败' : '收藏失败'))
+            .finally(() => {
+                collectPendingRef.current = false;
+                setCollectPending(false);
+            });
     };
 
     const followAuthor = () => {
-        if (!data || !ensureLoggedInForAction()) return;
+        if (!data || followPendingRef.current || !ensureLoggedInForAction()) return;
         if (!data.authorId || data.authorId <= 0) return;
-        const api = data.followed ? '/articles/pub/cancel_follow' : '/articles/pub/follow';
+        const wasFollowed = data.followed;
+        const api = wasFollowed ? '/articles/pub/cancel_follow' : '/articles/pub/follow';
+        followPendingRef.current = true;
+        setFollowPending(true);
         axios.post(api, { id: data.authorId })
             .then((res) => {
                 if (res.data?.code === 0) {
-                    setData((prev) => prev ? { ...prev, followed: !prev.followed } : prev);
-                    messageRef.current.success(data.followed ? '已取消关注' : '关注成功');
+                    setData((prev) => prev ? { ...prev, followed: !wasFollowed } : prev);
+                    messageRef.current.success(wasFollowed ? '已取消关注' : '关注成功');
                     return;
                 }
-                messageRef.current.error(res.data?.msg || (data.followed ? '取消关注失败' : '关注失败'));
+                messageRef.current.error(res.data?.msg || (wasFollowed ? '取消关注失败' : '关注失败'));
             })
-            .catch(() => messageRef.current.error(data.followed ? '取消关注失败' : '关注失败'));
+            .catch(() => messageRef.current.error(wasFollowed ? '取消关注失败' : '关注失败'))
+            .finally(() => {
+                followPendingRef.current = false;
+                setFollowPending(false);
+            });
     };
 
     const submitComment = () => {
-        if (!artID || !ensureLoggedInForAction()) return;
+        if (!parsedArtId || parsedArtId <= 0 || commentSubmitting || !ensureLoggedInForAction()) return;
         const content = commentText.trim();
         if (!content) {
             messageRef.current.warning('请输入评论内容');
             return;
         }
+        const isReply = Boolean(replyTo);
         setCommentSubmitting(true);
         axios.post('/comments/create', {
             biz: 'article',
-            biz_id: parseInt(artID),
+            biz_id: parsedArtId,
             content,
             root_comment_id: replyTo?.rootComment?.id ?? replyTo?.id ?? 0,
             parent_comment_id: replyTo?.id ?? 0,
         }).then((res) => {
             if (res.data?.code === 0) {
-                messageRef.current.success(replyTo ? '回复成功' : '评论成功');
+                messageRef.current.success(isReply ? '回复成功' : '评论成功');
                 setCommentText('');
                 setReplyTo(null);
                 loadComments();
+                return;
             }
-        }).catch(() => messageRef.current.error(replyTo ? '回复失败' : '评论失败'))
+            messageRef.current.error(res.data?.msg || (isReply ? '回复失败' : '评论失败'));
+        }).catch(() => messageRef.current.error(isReply ? '回复失败' : '评论失败'))
             .finally(() => setCommentSubmitting(false));
     };
 
@@ -336,17 +468,23 @@ function Page() {
 
     const loadMoreReplies = (rootId: number) => {
         const top = commentsRef.current.find((c) => c.id === rootId);
-        if (!top) return;
-        const tr = top.threadReplies ?? [];
-        const maxId = tr.length ? Math.max(...tr.map((r) => r.id)) : 0;
+        if (!top || loadingRepliesRef.current.has(rootId)) return;
+        const cursor = top.repliesCursor ?? 0;
+        const reqSeq = commentsReqSeqRef.current;
+        loadingRepliesRef.current.add(rootId);
         axios
             .post('/comments/replies', {
                 rid: rootId,
-                max_id: maxId,
-                limit: 20,
+                max_id: cursor,
+                limit: REPLY_PAGE_SIZE,
             })
             .then((res) => {
-                const more = (res.data?.data ?? []).map((it: any) => normalizeComment(it));
+                if (reqSeq !== commentsReqSeqRef.current) return;
+                if (res.data?.code !== 0) {
+                    messageRef.current.error(res.data?.msg || '加载更多回复失败');
+                    return;
+                }
+                const more: CommentVO[] = (res.data?.data ?? []).map((it: any) => normalizeCommentLeaf(it));
                 if (more.length === 0) {
                     setComments((prev) =>
                         prev.map((c) => (c.id === rootId ? { ...c, threadExhausted: true } : c)),
@@ -357,15 +495,23 @@ function Page() {
                 setComments((prev) =>
                     prev.map((c) => {
                         if (c.id !== rootId) return c;
+                        const nextCursor = Math.max(c.repliesCursor ?? 0, ...more.map((r) => r.id));
                         return {
                             ...c,
+                            repliesCursor: nextCursor,
                             threadReplies: mergeThreadReplies(c.threadReplies ?? [], more),
-                            threadExhausted: more.length < 20,
+                            threadExhausted: more.length < REPLY_PAGE_SIZE,
                         };
                     }),
                 );
             })
-            .catch(() => messageRef.current.error('加载更多回复失败'));
+            .catch(() => {
+                if (reqSeq !== commentsReqSeqRef.current) return;
+                messageRef.current.error('加载更多回复失败');
+            })
+            .finally(() => {
+                loadingRepliesRef.current.delete(rootId);
+            });
     };
 
     function NestedReplies({ parentId, flat, depth }: { parentId: number; flat: CommentVO[]; depth: number }) {
@@ -512,6 +658,8 @@ function Page() {
                         </Button>
                         <Button
                             onClick={like}
+                            loading={likePending}
+                            disabled={likePending}
                             icon={data.liked ? <LikeFilled style={{ color: '#4f46e5' }} /> : <LikeOutlined />}
                             type={data.liked ? 'default' : 'text'}
                         >
@@ -519,6 +667,8 @@ function Page() {
                         </Button>
                         <Button
                             onClick={collect}
+                            loading={collectPending}
+                            disabled={collectPending}
                             icon={data.collected ? <StarFilled style={{ color: '#d97706' }} /> : <StarOutlined />}
                             type={data.collected ? 'default' : 'text'}
                         >
@@ -527,6 +677,8 @@ function Page() {
                         {data.authorId > 0 && !data.isSelf ? (
                             <Button
                                 onClick={followAuthor}
+                                loading={followPending}
+                                disabled={followPending}
                                 icon={data.followed ? <UserDeleteOutlined /> : <UserAddOutlined />}
                                 type={data.followed ? 'default' : 'text'}
                             >
@@ -614,6 +766,17 @@ function Page() {
                                 );
                             }}
                         />
+                        {commentsHasMore && comments.length > 0 ? (
+                            <div style={{ textAlign: 'center', padding: '16px 0 20px' }}>
+                                <Button
+                                    shape="round"
+                                    loading={loadingMoreComments}
+                                    onClick={loadMoreComments}
+                                >
+                                    加载更多评论
+                                </Button>
+                            </div>
+                        ) : null}
                     </div>
                 </Card>
                 </>
